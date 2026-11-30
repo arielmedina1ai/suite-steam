@@ -38,6 +38,8 @@ from services.telemetria import (
     telemetry_usuario,
     upload_new_file,
     resumir_telemetria,
+    filtrar_telemetria,
+    serie_grafico,
     load_consolidated_copy,
     read_consolidated_version,
     save_consolidated_copy,
@@ -458,7 +460,53 @@ class AbaTests(unittest.TestCase):
         self.assertIn("Por app", tela)
         self.assertIn("Por usuario", tela)
         self.assertIn("Abriu a Suite", tela)
+        self.assertIn("Grafico", tela)
+        self.assertIn("Usuario", tela)
+        self.assertIn("Acao", tela)
+        self.assertIn("De", tela)
+        self.assertIn("Ate", tela)
         self.assertNotIn("Ainda nao ha consolidado.", tela)
+
+    def test_filtro_restringe_grafico_e_totais(self) -> None:
+        eventos = [
+            {
+                "usuario": "maria",
+                "quando": "2026-11-03 15:04:05",
+                "acao": "abriu_suite",
+                "app": "suite",
+                "versao": "0.2.0",
+            },
+            {
+                "usuario": "joao",
+                "quando": "2026-11-04 09:00:00",
+                "acao": "executou",
+                "app": "relatorio-producao",
+                "versao": "1.2.0",
+            },
+            {
+                "usuario": "maria",
+                "quando": "2026-11-04 10:00:00",
+                "acao": "encerrou",
+                "app": "relatorio-producao",
+                "versao": "1.2.0",
+                "duracao_s": 30,
+            },
+        ]
+        so_maria = filtrar_telemetria(eventos, usuario="maria")
+        self.assertEqual(resumir_telemetria(so_maria)["total"], 2)
+        no_dia = filtrar_telemetria(eventos, de="2026-11-04", ate="2026-11-04")
+        self.assertEqual([item["usuario"] for item in no_dia], ["joao", "maria"])
+        fora = filtrar_telemetria(eventos, de="2026-11-05", ate="2026-11-05")
+        self.assertEqual(fora, [])
+        titulo, barras = serie_grafico(so_maria)
+        self.assertEqual(titulo, "Por acao")
+        self.assertEqual(barras[0][0], "Abriu a Suite")
+        titulo_app, barras_app = serie_grafico(
+            filtrar_telemetria(eventos, acao="executou"),
+            acao="executou",
+        )
+        self.assertEqual(titulo_app, "Por app")
+        self.assertEqual(barras_app, [("relatorio-producao", 1)])
 
     def test_leitura_falha_nao_apaga_o_consolidado(self) -> None:
         class Catalogo:

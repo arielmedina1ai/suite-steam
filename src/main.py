@@ -1660,6 +1660,11 @@ class SuiteApp:
             self.telemetria_form.url = value or ""
         elif key == "dest_folder":
             self.telemetria_form.dest_folder = value or ""
+        elif key in {"filtro_usuario", "filtro_app", "filtro_acao", "filtro_de", "filtro_ate"}:
+            setattr(self.telemetria_form, key, value or "")
+            if self.catalog_tab == "telemetria":
+                self._render()
+            return
         else:
             return
         self.telemetria_form.notice = ""

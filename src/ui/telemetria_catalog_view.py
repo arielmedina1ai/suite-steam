@@ -6,7 +6,14 @@ from collections.abc import Callable
 import flet as ft
 
 import config
-from services.telemetria import TelemetriaCatalogState, resumir_telemetria
+from services.telemetria import (
+    ACAO_ROTULO,
+    TelemetriaCatalogState,
+    filtrar_telemetria,
+    opcoes_filtro,
+    resumir_telemetria,
+    serie_grafico,
+)
 from ui.progress_util import bar_value, label as progress_label
 from ui.publish_view import _remember_scroll, bind_form_section, notice_banner, option7_text
 
@@ -36,7 +43,87 @@ def _cartao(titulo: str, linhas: list[tuple[str, int]]) -> ft.Container:
     )
 
 
-def _painel_controles(form: TelemetriaCatalogState) -> list[ft.Control]:
+def _lista(chave: str, atual: str, itens: list[tuple[str, str]], on_field: Callable[[str, str], None]) -> ft.Column:
+    return ft.Column(
+        expand=True,
+        spacing=4,
+        controls=[
+            ft.Text(chave, size=12, color="#8AA797"),
+            ft.Dropdown(
+                value=atual or "todos",
+                expand=True,
+                text_size=13,
+                color=config.COLOR_TEXT,
+                bgcolor=config.COLOR_BG,
+                filled=True,
+                fill_color=config.COLOR_SURFACE,
+                border_color="#2C4036",
+                focused_border_color=config.COLOR_ACCENT,
+                options=[ft.DropdownOption(key=valor, text=rotulo) for valor, rotulo in itens],
+                on_select=lambda e, campo=chave: on_field(
+                    _CAMPO[campo],
+                    "" if (e.control.value or "") == "todos" else (e.control.value or ""),
+                ),
+            ),
+        ],
+    )
+
+
+_CAMPO = {
+    "Usuario": "filtro_usuario",
+    "App": "filtro_app",
+    "Acao": "filtro_acao",
+    "De": "filtro_de",
+    "Ate": "filtro_ate",
+}
+
+
+def _grafico(titulo: str, linhas: list[tuple[str, int]]) -> ft.Container:
+    maior = max((quantidade for _nome, quantidade in linhas), default=1) or 1
+    barras: list[ft.Control] = [
+        ft.Text("Grafico", size=14, weight=ft.FontWeight.BOLD, color=config.COLOR_ACCENT),
+        ft.Text(titulo, size=12, color="#8AA797"),
+    ]
+    for nome, quantidade in linhas:
+        resto = max(maior - quantidade, 0)
+        trilha: list[ft.Control] = [
+            ft.Container(
+                expand=quantidade,
+                height=10,
+                border_radius=5,
+                bgcolor=config.COLOR_ACCENT,
+            )
+        ]
+        if resto:
+            trilha.append(ft.Container(expand=resto, height=10))
+        barras.append(
+            ft.Column(
+                spacing=4,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        controls=[
+                            ft.Text(nome, size=12, color=config.COLOR_TEXT, expand=True),
+                            ft.Text(str(quantidade), size=12, weight=ft.FontWeight.W_600, color=config.COLOR_ACCENT),
+                        ],
+                    ),
+                    ft.Row(spacing=0, controls=trilha),
+                ],
+            )
+        )
+    return ft.Container(
+        bgcolor=config.COLOR_SURFACE,
+        border_radius=12,
+        border=ft.Border.all(1, "#2C4036"),
+        padding=12,
+        content=ft.Column(spacing=8, controls=barras),
+    )
+
+
+def _painel_controles(
+    form: TelemetriaCatalogState,
+    on_field: Callable[[str, str], None],
+) -> list[ft.Control]:
     eventos = list(form.events or [])
     if not eventos:
         return [
@@ -46,14 +133,62 @@ def _painel_controles(form: TelemetriaCatalogState) -> list[ft.Control]:
                 color=config.COLOR_TEXT,
             )
         ]
-    resumo = resumir_telemetria(eventos)
+    opcoes = opcoes_filtro(eventos)
+    if form.filtro_usuario not in opcoes["usuarios"]:
+        form.filtro_usuario = ""
+    if form.filtro_app not in opcoes["apps"]:
+        form.filtro_app = ""
+    if form.filtro_acao not in opcoes["acoes"]:
+        form.filtro_acao = ""
+    if form.filtro_de not in opcoes["dias"]:
+        form.filtro_de = ""
+    if form.filtro_ate not in opcoes["dias"]:
+        form.filtro_ate = ""
+    filtrados = filtrar_telemetria(
+        eventos,
+        usuario=form.filtro_usuario,
+        app=form.filtro_app,
+        acao=form.filtro_acao,
+        de=form.filtro_de,
+        ate=form.filtro_ate,
+    )
+    todos = [("todos", "Todos")]
+    filtros = ft.Row(
+        spacing=8,
+        controls=[
+            _lista("Usuario", form.filtro_usuario, todos + [(nome, nome) for nome in opcoes["usuarios"]], on_field),
+            _lista("App", form.filtro_app, todos + [(nome, nome) for nome in opcoes["apps"]], on_field),
+            _lista(
+                "Acao",
+                form.filtro_acao,
+                todos + [(acao, ACAO_ROTULO.get(acao, acao)) for acao in opcoes["acoes"]],
+                on_field,
+            ),
+            _lista("De", form.filtro_de, todos + [(dia, dia) for dia in opcoes["dias"]], on_field),
+            _lista("Ate", form.filtro_ate, todos + [(dia, dia) for dia in opcoes["dias"]], on_field),
+        ],
+    )
+    if not filtrados:
+        return [
+            filtros,
+            ft.Text("Nenhum evento neste filtro.", size=14, color=config.COLOR_TEXT),
+        ]
+    resumo = resumir_telemetria(filtrados)
+    titulo, barras = serie_grafico(
+        filtrados,
+        usuario=form.filtro_usuario,
+        app=form.filtro_app,
+        acao=form.filtro_acao,
+    )
     return [
+        filtros,
         ft.Text(
             f"Total: {resumo['total']}",
             size=13,
             weight=ft.FontWeight.W_600,
             color=config.COLOR_ACCENT,
         ),
+        _grafico(titulo, barras),
         ft.Row(
             spacing=12,
             vertical_alignment=ft.CrossAxisAlignment.START,
@@ -176,6 +311,6 @@ def bind_telemetria_form(
     bind_form_section(
         quadro,
         "Consolidado",
-        _painel_controles(form),
+        _painel_controles(form, on_field),
         expand=True,
     )

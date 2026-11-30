@@ -413,8 +413,9 @@ arquivo, no mesmo envio do `feedback.json`. `telemetria.versao` sobe 1 so
 se esse arquivo foi gravado. O exemplo desse consolidado esta em
 [`telemetria.example.json`](telemetria.example.json), na raiz, ao lado de
 `feedback.example.json`. A metade de baixo da aba le esse consolidado e mostra
-totais por acao, por app e por usuario. Sem o arquivo, diz que ainda nao ha
-consolidado. Falha de pasta ou de link nao interrompe a Suite.
+totais por acao, por app e por usuario, com grafico. Os filtros sao usuario,
+app, acao e periodo (`quando`). O grafico e os totais seguem o filtro. Sem o
+arquivo, diz que ainda nao ha consolidado. Falha de pasta ou de link nao interrompe a Suite.
 
 A Suite grava `abriu_suite` (app `suite`), `executou`, `encerrou`, `baixou`,
 `atualizou` e `desinstalou`. Ao fechar, e na abertura seguinte se ainda houver

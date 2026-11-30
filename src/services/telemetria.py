@@ -487,6 +487,95 @@ def resumir_telemetria(events: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def dia_do_quando(quando: str) -> str:
+    """``AAAA-MM-DD`` do campo quando. Vazio se a data nao puder ser lida."""
+    text = (quando or "").strip()
+    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+        dia = text[:10]
+        if dia[0:4].isdigit() and dia[5:7].isdigit() and dia[8:10].isdigit():
+            return dia
+    return ""
+
+
+def filtrar_telemetria(
+    events: list[dict[str, Any]],
+    *,
+    usuario: str = "",
+    app: str = "",
+    acao: str = "",
+    de: str = "",
+    ate: str = "",
+) -> list[dict[str, Any]]:
+    """Aplica usuario, app, acao e o periodo de quando. Vazio significa todos."""
+    usuario_f = (usuario or "").strip()
+    app_f = (app or "").strip()
+    acao_f = (acao or "").strip()
+    de_f = dia_do_quando(de) or ((de or "").strip()[:10] if len((de or "").strip()) >= 10 else (de or "").strip())
+    ate_f = dia_do_quando(ate) or ((ate or "").strip()[:10] if len((ate or "").strip()) >= 10 else (ate or "").strip())
+    if de_f and not dia_do_quando(de_f):
+        de_f = ""
+    if ate_f and not dia_do_quando(ate_f):
+        ate_f = ""
+    saida: list[dict[str, Any]] = []
+    for item in events:
+        if usuario_f and str(item.get("usuario") or "").strip() != usuario_f:
+            continue
+        if app_f and str(item.get("app") or "").strip() != app_f:
+            continue
+        if acao_f and str(item.get("acao") or "").strip() != acao_f:
+            continue
+        if de_f or ate_f:
+            dia = dia_do_quando(str(item.get("quando") or ""))
+            if not dia:
+                continue
+            if de_f and dia < de_f:
+                continue
+            if ate_f and dia > ate_f:
+                continue
+        saida.append(item)
+    return saida
+
+
+def opcoes_filtro(events: list[dict[str, Any]]) -> dict[str, list[str]]:
+    usuarios = sorted(
+        {str(item.get("usuario") or "").strip() for item in events if str(item.get("usuario") or "").strip()}
+    )
+    apps = sorted({str(item.get("app") or "").strip() for item in events if str(item.get("app") or "").strip()})
+    presentes = {str(item.get("acao") or "").strip() for item in events}
+    acoes = [acao for acao in ACOES if acao in presentes]
+    acoes.extend(sorted(acao for acao in presentes if acao and acao not in ACOES))
+    dias = sorted(
+        {
+            dia
+            for item in events
+            if (dia := dia_do_quando(str(item.get("quando") or "")))
+        }
+    )
+    return {"usuarios": usuarios, "apps": apps, "acoes": acoes, "dias": dias}
+
+
+def serie_grafico(
+    events: list[dict[str, Any]],
+    *,
+    usuario: str = "",
+    app: str = "",
+    acao: str = "",
+) -> tuple[str, list[tuple[str, int]]]:
+    """Barras do consolidado ja filtrado. A dimensao muda se o filtro a fixou."""
+    resumo = resumir_telemetria(events)
+    if not (acao or "").strip():
+        return "Por acao", list(resumo["por_acao"])
+    if not (app or "").strip():
+        return "Por app", list(resumo["por_app"])
+    if not (usuario or "").strip():
+        return "Por usuario", list(resumo["por_usuario"])
+    dias: dict[str, int] = {}
+    for item in events:
+        dia = dia_do_quando(str(item.get("quando") or "")) or "sem data"
+        dias[dia] = dias.get(dia, 0) + 1
+    return "Por dia", sorted(dias.items())
+
+
 def load_consolidated_copy(path: Path | None = None) -> list[dict[str, Any]]:
     dest = path or config.TELEMETRIA_CONSOLIDADO_FILE
     try:
@@ -971,6 +1060,11 @@ class TelemetriaCatalogState:
     select_scroll: float = 0.0
     events: list[dict[str, Any]] = field(default_factory=list)
     panel_busy: bool = False
+    filtro_usuario: str = ""
+    filtro_app: str = ""
+    filtro_acao: str = ""
+    filtro_de: str = ""
+    filtro_ate: str = ""
 
 
 def save_telemetria_pointer(
