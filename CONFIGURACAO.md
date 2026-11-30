@@ -14,6 +14,7 @@ abertura do programa.
 | `tips.example.json` | `tips.json` no SharePoint | Corpo das dicas (`titulo` e `texto`). Nao e o bloco do catalogo |
 | `links.example.json` | `links.json` no SharePoint | Corpo dos links (grupos com `titulo`, `descricao` e `url`). Nao e o bloco do catalogo |
 | `feedback.example.json` | `feedback.json` no SharePoint | Lista de envios. Nao e o bloco do catalogo |
+| `telemetria.example.json` | lote `telemetria-<usuario>-<data>.jsonl` na pasta | Um lote, uma linha JSON por evento. Nao e o bloco do catalogo |
 | `assets/branding/*.example.png` | `logo.png` / `hero.png` / `window_icon.png` | Logo sidebar, banner home, icone janela |
 | `scripts/*.ps1` | (fixos) | Download/upload via PnP |
 
@@ -398,6 +399,12 @@ O arquivo local e `%LOCALAPPDATA%/<app.data_dir>/telemetria.jsonl` (uma linha
 JSON por evento: `usuario`, `quando`, `acao`, `app`, `versao`; `duracao_s` so
 em `encerrou`). `usuario` e so a parte depois da barra. `quando` usa o mesmo
 formato do feedback, em America/Sao_Paulo.
+
+Um lote de exemplo, nao o bloco `telemetria` do `catalog.json`, esta em
+[`telemetria.example.json`](telemetria.example.json), na raiz, ao lado de
+`feedback.example.json`. Nao e um array: cada evento e uma linha. No
+SharePoint cada envio continua um arquivo novo
+`telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl`.
 
 A Suite grava `abriu_suite` (app `suite`), `executou`, `encerrou`, `baixou`,
 `atualizou` e `desinstalou`. Ao fechar, e na abertura seguinte se ainda houver

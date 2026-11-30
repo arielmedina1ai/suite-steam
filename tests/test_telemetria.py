@@ -438,6 +438,31 @@ class AbaTests(unittest.TestCase):
         self.assertEqual(data["telemetria"]["url"], UNIQUE)
         self.assertEqual(data["telemetria"]["pasta"], PASTA)
 
+    def test_exemplo_e_um_lote_jsonl(self) -> None:
+        bruto = (ROOT / "telemetria.example.json").read_text(encoding="utf-8")
+        self.assertTrue(bruto.endswith("\n"))
+        self.assertFalse(bruto.lstrip().startswith("["))
+        linhas = [linha for linha in bruto.splitlines() if linha.strip()]
+        self.assertEqual(len(linhas), 6)
+        eventos = [json.loads(linha) for linha in linhas]
+        self.assertEqual(
+            [evento["acao"] for evento in eventos],
+            ["abriu_suite", "executou", "encerrou", "baixou", "atualizou", "desinstalou"],
+        )
+        self.assertEqual(eventos[0]["app"], "suite")
+        for evento in eventos:
+            self.assertEqual(evento["usuario"], "maria")
+            self.assertNotIn("\\", evento["usuario"])
+            self.assertNotIn("@", evento["usuario"])
+            self.assertRegex(evento["quando"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+            chaves = ["usuario", "quando", "acao", "app", "versao"]
+            if evento["acao"] == "encerrou":
+                chaves.append("duracao_s")
+                self.assertIsInstance(evento["duracao_s"], int)
+            else:
+                self.assertNotIn("duracao_s", evento)
+            self.assertEqual(list(evento), chaves)
+
 
 if __name__ == "__main__":
     unittest.main()
