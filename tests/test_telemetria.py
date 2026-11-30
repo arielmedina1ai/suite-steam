@@ -17,11 +17,15 @@ import flet as ft
 import config
 from models import CatalogData, parse_catalog_dict
 from services.catalog_publish import PublishFormState, PublishOutcome, StructureFormState
+from services.sharepoint_manager import parsear_link_pasta_sharepoint
 from services.telemetria import (
     TelemetriaCatalogState,
     build_event,
+    consolidate_telemetria,
+    consolidated_document,
     filename_usuario,
     leading_valid_blob,
+    merge_jsonl_lines,
     note_open_mark,
     publish_telemetria_block,
     read_events,
@@ -269,48 +273,61 @@ class LoteTests(unittest.TestCase):
 
 
 class UploadPastaTests(unittest.TestCase):
-    def test_unique_id_envia_arquivo_novo_na_pasta(self) -> None:
+    def test_unique_id_de_arquivo_nao_e_pasta(self) -> None:
+        class Sessao:
+            def upload_folder(self, *args, **kwargs):
+                raise AssertionError("UniqueId de arquivo nao e upload de pasta")
+
+            def upload_new_in_folder(self, *args, **kwargs):
+                raise AssertionError("GetFolderById nao e o upload de pasta")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "lote.jsonl"
+            local.write_text('{"acao":"abriu_suite"}\n', encoding="utf-8")
+            with patch("services.sharepoint_manager.enviar_por_unique_id") as overwrite:
+                ok = upload_new_file(
+                    Sessao(),
+                    local,
+                    UNIQUE,
+                    "telemetria-maria-20261130T100520.jsonl",
+                )
+        self.assertFalse(ok)
+        overwrite.assert_not_called()
+
+    def test_link_de_pasta_usa_o_upload_que_ja_existe(self) -> None:
         class Sessao:
             def __init__(self) -> None:
                 self.calls = []
 
-            def upload_new_in_folder(self, arquivo, *, site_url, unique_id, nome_arquivo):
-                self.calls.append((site_url, unique_id, nome_arquivo, arquivo.name))
+            def upload_folder(self, arquivo, info, nome_final):
+                self.calls.append((dict(info), nome_final))
                 return SharePointResult(ok=True, path=arquivo)
 
-        sessao = Sessao()
-        with tempfile.TemporaryDirectory() as tmp:
-            local = Path(tmp) / "lote.jsonl"
-            local.write_text('{"acao":"abriu_suite"}\n', encoding="utf-8")
-            with (
-                patch("services.sharepoint_manager.enviar_por_unique_id") as overwrite,
-                patch("services.sharepoint_manager.enviar_para_sharepoint") as pasta,
-            ):
-                ok = upload_new_file(sessao, local, UNIQUE, "telemetria-maria-20261130T100520.jsonl")
-        self.assertTrue(ok)
-        overwrite.assert_not_called()
-        pasta.assert_not_called()
-        self.assertEqual(sessao.calls[0][2], "telemetria-maria-20261130T100520.jsonl")
-        self.assertIn("11111111-1111-1111-1111-111111111111", sessao.calls[0][1])
-
-    def test_link_de_pasta_usa_o_upload_que_ja_existe(self) -> None:
-        class Sessao:
             def upload_new_in_folder(self, *args, **kwargs):
-                raise AssertionError("UniqueId de arquivo nao entra aqui")
+                raise AssertionError("GetFolderById nao e o upload de pasta")
 
         with tempfile.TemporaryDirectory() as tmp:
             local = Path(tmp) / "lote.jsonl"
             local.write_bytes(b"{}\n")
-            with patch(
-                "services.sharepoint_manager.enviar_para_sharepoint",
-                return_value=SharePointResult(ok=True, path=local),
-            ) as pasta:
-                ok = upload_new_file(Sessao(), local, PASTA, "telemetria-maria-20261130T100520.jsonl")
+            sessao = Sessao()
+            ok = upload_new_file(sessao, local, PASTA, "telemetria-maria-20261130T100520.jsonl")
         self.assertTrue(ok)
-        self.assertEqual(
-            pasta.call_args.kwargs["nome_arquivo"],
-            "telemetria-maria-20261130T100520.jsonl",
+        self.assertEqual(sessao.calls[0][1], "telemetria-maria-20261130T100520.jsonl")
+        self.assertTrue(str(sessao.calls[0][0]["caminho_sp"]).endswith("telemetria"))
+
+    def test_link_f_mantem_o_nome_da_pasta(self) -> None:
+        url = (
+            "https://empresa.sharepoint.com/:f:/r/sites/seu-site/"
+            "Documentos%20Compartilhados/pasta-telemetria"
         )
+        info = parsear_link_pasta_sharepoint(url)
+        self.assertEqual(info["caminho_sp"], "Documentos Compartilhados/pasta-telemetria")
+        arquivo = (
+            "https://empresa.sharepoint.com/:u:/r/sites/seu-site/"
+            "Documentos%20Compartilhados/feedback.json"
+        )
+        pai = parsear_link_pasta_sharepoint(arquivo)
+        self.assertEqual(pai["caminho_sp"], "Documentos Compartilhados")
 
 
 class AbaTests(unittest.TestCase):
@@ -438,13 +455,12 @@ class AbaTests(unittest.TestCase):
         self.assertEqual(data["telemetria"]["url"], UNIQUE)
         self.assertEqual(data["telemetria"]["pasta"], PASTA)
 
-    def test_exemplo_e_um_lote_jsonl(self) -> None:
+    def test_exemplo_e_o_consolidado(self) -> None:
         bruto = (ROOT / "telemetria.example.json").read_text(encoding="utf-8")
         self.assertTrue(bruto.endswith("\n"))
-        self.assertFalse(bruto.lstrip().startswith("["))
-        linhas = [linha for linha in bruto.splitlines() if linha.strip()]
-        self.assertEqual(len(linhas), 6)
-        eventos = [json.loads(linha) for linha in linhas]
+        self.assertTrue(bruto.lstrip().startswith("["))
+        eventos = json.loads(bruto)
+        self.assertIsInstance(eventos, list)
         self.assertEqual(
             [evento["acao"] for evento in eventos],
             ["abriu_suite", "executou", "encerrou", "baixou", "atualizou", "desinstalou"],
@@ -462,6 +478,69 @@ class AbaTests(unittest.TestCase):
             else:
                 self.assertNotIn("duracao_s", evento)
             self.assertEqual(list(evento), chaves)
+        self.assertEqual(bruto, consolidated_document(eventos))
+
+    def test_consolidar_junta_sem_repetir_e_sobe_versao(self) -> None:
+        linha = (
+            '{"usuario":"maria","quando":"2026-11-03 15:04:05",'
+            '"acao":"abriu_suite","app":"suite","versao":"0.2.0"}\n'
+        )
+        outra = (
+            '{"usuario":"maria","quando":"2026-11-03 15:04:20",'
+            '"acao":"executou","app":"relatorio-producao","versao":"1.2.0"}\n'
+        )
+        enviado: dict = {}
+        catalogo = {"telemetria": {"url": UNIQUE, "versao": "2", "pasta": PASTA}}
+
+        def upload_file(body: str) -> tuple[bool, str]:
+            enviado["body"] = body
+            return True, ""
+
+        def upload_catalog(data: dict):
+            enviado["catalogo"] = data
+            return True, "", parse_catalog_dict(data)
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: (["b.jsonl", "a.jsonl", "notas.txt"], ""),
+            download_name=lambda name: ((linha + outra).encode("utf-8"), "")
+            if name == "a.jsonl"
+            else (linha.encode("utf-8"), ""),
+            upload_file=upload_file,
+            fetch_catalog=lambda: (json.dumps(catalogo), ""),
+            upload_catalog=upload_catalog,
+        )
+        self.assertTrue(resultado.ok)
+        self.assertEqual(resultado.versao, "3")
+        self.assertEqual(resultado.count, 2)
+        eventos = json.loads(enviado["body"])
+        self.assertEqual([item["acao"] for item in eventos], ["abriu_suite", "executou"])
+        self.assertEqual(enviado["catalogo"]["telemetria"]["url"], UNIQUE)
+        self.assertEqual(enviado["catalogo"]["telemetria"]["pasta"], PASTA)
+        self.assertEqual(enviado["catalogo"]["telemetria"]["versao"], "3")
+        self.assertNotIn(".jsonl", enviado["body"])
+
+    def test_consolidar_nao_grava_se_a_pasta_falha(self) -> None:
+        def upload_file(_body: str) -> tuple[bool, str]:
+            raise AssertionError("nao grava o arquivo")
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: ([], "Nao foi possivel ler a pasta."),
+            download_name=lambda _name: (b"", ""),
+            upload_file=upload_file,
+            fetch_catalog=lambda: ("{}", ""),
+            upload_catalog=lambda data: (True, "", None),
+        )
+        self.assertFalse(resultado.ok)
+        self.assertIn("pasta", resultado.message.lower())
+
+    def test_mesma_linha_entra_uma_vez(self) -> None:
+        linha = b'{"usuario":"maria","acao":"baixou"}\n'
+        eventos = merge_jsonl_lines([linha, linha + b'{"usuario":"maria","acao":"atualizou"}\n'])
+        self.assertEqual([item["acao"] for item in eventos], ["baixou", "atualizou"])
 
 
 if __name__ == "__main__":

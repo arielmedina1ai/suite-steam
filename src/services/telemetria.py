@@ -357,34 +357,24 @@ def _upload_live(local: Path, remote_name: str, folder_url: str) -> bool:
 
 
 def upload_new_file(session, local: Path, folder_url: str, remote_name: str) -> bool:
-    """Arquivo novo na pasta. UniqueId de pasta, ou o link que o upload de pasta aceita."""
-    from services.sharepoint_manager import (
-        enviar_para_sharepoint,
-        parsear_link_sharepoint,
-    )
+    """Arquivo novo na pasta, pelo mesmo upload de Dicas, Links e Feedback.
+
+    O destino e o caminho da pasta (AllItems, link direto ou ``:f:``).
+    UniqueId de arquivo nao entra aqui: esse caminho so regrava um arquivo.
+    """
+    from services.sharepoint_manager import parsear_link_pasta_sharepoint
 
     raw = (folder_url or "").strip()
-    if not raw or not local.is_file():
+    if not raw or not local.is_file() or not (remote_name or "").strip():
         return False
     try:
-        info = parsear_link_sharepoint(raw)
+        info = parsear_link_pasta_sharepoint(raw)
     except ValueError:
-        info = None
+        return False
+    if not str(info.get("caminho_sp") or "").strip():
+        return False
     try:
-        if info and info.get("tipo") == "unique_id":
-            result = session.upload_new_in_folder(
-                local,
-                site_url=str(info.get("site_url") or ""),
-                unique_id=str(info.get("unique_id") or ""),
-                nome_arquivo=remote_name,
-            )
-            return bool(getattr(result, "ok", False))
-        result = enviar_para_sharepoint(
-            local,
-            raw,
-            nome_arquivo=remote_name,
-            session=session,
-        )
+        result = session.upload_folder(local, info, remote_name)
         return bool(getattr(result, "ok", False))
     except Exception:
         return False
@@ -393,6 +383,359 @@ def upload_new_file(session, local: Path, folder_url: str, remote_name: str) -> 
 def telemetry_folder_url(info: Any) -> str:
     """Pasta do catalogo. O link do arquivo nao e destino de envio."""
     return str(getattr(info, "pasta", "") or "").strip()
+
+
+def _file_unique_id(url: str) -> dict[str, str] | None:
+    from services.sharepoint_manager import parsear_link_sharepoint
+
+    raw = (url or "").strip()
+    if "download.aspx" not in raw.lower() or "uniqueid=" not in raw.lower():
+        return None
+    try:
+        info = parsear_link_sharepoint(raw)
+    except ValueError:
+        return None
+    if info.get("tipo") != "unique_id":
+        return None
+    site = str(info.get("site_url") or "").strip()
+    unique = str(info.get("unique_id") or "").strip()
+    if not site or not unique:
+        return None
+    return {"site_url": site, "unique_id": unique}
+
+
+def merge_jsonl_lines(chunks: list[bytes]) -> list[dict[str, Any]]:
+    """Junta as linhas dos lotes. A mesma linha, repetida, entra uma vez."""
+    seen: set[str] = set()
+    events: list[dict[str, Any]] = []
+    for chunk in chunks:
+        text = chunk.decode("utf-8", errors="replace")
+        for line in text.splitlines():
+            raw = line.strip()
+            if not raw or raw in seen:
+                continue
+            try:
+                item = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            seen.add(raw)
+            events.append(item)
+    return events
+
+
+def consolidated_document(events: list[dict[str, Any]]) -> str:
+    """Um JSON so, no formato do feedback.json. Nao e jsonl."""
+    return json.dumps(events, indent=2, ensure_ascii=False) + "\n"
+
+
+def jsonl_names(names: list[str]) -> list[str]:
+    found = [name for name in names if str(name).lower().endswith(".jsonl")]
+    return sorted(found, key=str.lower)
+
+
+def bump_saved_telemetria(data: dict[str, Any]) -> str:
+    """Sobe telemetria.versao. Nao mexe na url, na pasta nem nos lotes."""
+    from services.tips import bump_dicas_version
+
+    block = data.get("telemetria")
+    if not isinstance(block, dict):
+        return ""
+    updated = dict(block)
+    updated["versao"] = bump_dicas_version(str(updated.get("versao") or ""))
+    data["telemetria"] = updated
+    return str(updated["versao"])
+
+
+@dataclass
+class ConsolidateResult:
+    ok: bool
+    message: str = ""
+    versao: str = ""
+    catalog: Any = None
+    fingerprint: str = ""
+    count: int = 0
+
+
+def consolidate_telemetria(
+    *,
+    folder_url: str,
+    file_url: str,
+    progress: Callable[[float, str], None] | None = None,
+    list_names: Callable[[], tuple[list[str], str]] | None = None,
+    download_name: Callable[[str], tuple[bytes, str]] | None = None,
+    upload_file: Callable[[str], tuple[bool, str]] | None = None,
+    fetch_catalog: Callable[[], tuple[str, str]] | None = None,
+    upload_catalog: Callable[[dict[str, Any]], tuple[bool, str, Any]] | None = None,
+) -> ConsolidateResult:
+    """Baixa os .jsonl da pasta, grava telemetria.json no link e sobe a versao.
+
+    Nao regrava os lotes. Falha de pasta ou de link devolve erro e nao levanta.
+    """
+    try:
+        return _consolidate_telemetria(
+            folder_url=folder_url,
+            file_url=file_url,
+            progress=progress,
+            list_names=list_names,
+            download_name=download_name,
+            upload_file=upload_file,
+            fetch_catalog=fetch_catalog,
+            upload_catalog=upload_catalog,
+        )
+    except Exception:
+        return ConsolidateResult(ok=False, message="Nao foi possivel consolidar.")
+
+
+def _report(progress: Callable[[float, str], None] | None, msg: str) -> None:
+    if progress:
+        progress(-1.0, msg)
+
+
+def _consolidate_telemetria(
+    *,
+    folder_url: str,
+    file_url: str,
+    progress: Callable[[float, str], None] | None,
+    list_names: Callable[[], tuple[list[str], str]] | None,
+    download_name: Callable[[str], tuple[bytes, str]] | None,
+    upload_file: Callable[[str], tuple[bool, str]] | None,
+    fetch_catalog: Callable[[], tuple[str, str]] | None,
+    upload_catalog: Callable[[dict[str, Any]], tuple[bool, str, Any]] | None,
+) -> ConsolidateResult:
+    from services.sharepoint_manager import parsear_link_pasta_sharepoint
+
+    folder = (folder_url or "").strip()
+    file_link = (file_url or "").strip()
+    if not folder:
+        return ConsolidateResult(ok=False, message="Informe a pasta no catalogo.")
+    if not file_link:
+        return ConsolidateResult(ok=False, message="Cole o link do arquivo no catalogo.")
+    try:
+        folder_info = parsear_link_pasta_sharepoint(folder)
+    except ValueError:
+        return ConsolidateResult(ok=False, message="A pasta do catalogo nao e um link de pasta.")
+    if not str(folder_info.get("caminho_sp") or "").strip():
+        return ConsolidateResult(ok=False, message="A pasta do catalogo nao e um link de pasta.")
+    target = _file_unique_id(file_link)
+    if target is None:
+        return ConsolidateResult(
+            ok=False,
+            message="O link do arquivo precisa ser download.aspx?UniqueId=.",
+        )
+    hooks = (
+        list_names is not None
+        or download_name is not None
+        or upload_file is not None
+        or fetch_catalog is not None
+        or upload_catalog is not None
+    )
+    if hooks:
+        if (
+            list_names is None
+            or download_name is None
+            or upload_file is None
+            or fetch_catalog is None
+            or upload_catalog is None
+        ):
+            return ConsolidateResult(ok=False, message="Consolidar telemetria incompleto.")
+        return _consolidate_with_hooks(
+            list_names=list_names,
+            download_name=download_name,
+            upload_file=upload_file,
+            fetch_catalog=fetch_catalog,
+            upload_catalog=upload_catalog,
+            progress=progress,
+        )
+    return _consolidate_live(folder, file_link, target, progress)
+
+
+def _finish_consolidated(
+    events: list[dict[str, Any]],
+    *,
+    upload_file: Callable[[str], tuple[bool, str]],
+    fetch_catalog: Callable[[], tuple[str, str]],
+    upload_catalog: Callable[[dict[str, Any]], tuple[bool, str, Any]],
+    progress: Callable[[float, str], None] | None,
+) -> ConsolidateResult:
+    if not events:
+        return ConsolidateResult(ok=False, message="Nenhum evento nos lotes.")
+    body = consolidated_document(events)
+    _report(progress, "Gravando telemetria.json...")
+    ok, message = upload_file(body)
+    if not ok:
+        return ConsolidateResult(ok=False, message=message or "Nao foi possivel gravar telemetria.json.")
+    text, err = fetch_catalog()
+    if err or not text:
+        return ConsolidateResult(ok=False, message=err or "Nao foi possivel reler o catalogo.")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return ConsolidateResult(ok=False, message="Catalogo remoto invalido.")
+    if not isinstance(data, dict):
+        return ConsolidateResult(ok=False, message="Catalogo remoto invalido.")
+    versao = bump_saved_telemetria(data)
+    if not versao:
+        return ConsolidateResult(ok=False, message="O catalogo nao tem o bloco telemetria.")
+    saved_ok, saved_message, catalog = upload_catalog(data)
+    if not saved_ok:
+        return ConsolidateResult(
+            ok=False,
+            message=saved_message or "Nao foi possivel atualizar a versao.",
+        )
+    return ConsolidateResult(
+        ok=True,
+        message="Telemetria consolidada.",
+        versao=versao,
+        catalog=catalog,
+        count=len(events),
+    )
+
+
+def _consolidate_with_hooks(
+    *,
+    list_names: Callable[[], tuple[list[str], str]],
+    download_name: Callable[[str], tuple[bytes, str]],
+    upload_file: Callable[[str], tuple[bool, str]],
+    fetch_catalog: Callable[[], tuple[str, str]],
+    upload_catalog: Callable[[dict[str, Any]], tuple[bool, str, Any]],
+    progress: Callable[[float, str], None] | None,
+) -> ConsolidateResult:
+    _report(progress, "Baixando lotes...")
+    names, err = list_names()
+    if err:
+        return ConsolidateResult(ok=False, message=err)
+    chosen = jsonl_names(list(names or []))
+    if not chosen:
+        return ConsolidateResult(ok=False, message="Nenhum lote .jsonl na pasta.")
+    chunks: list[bytes] = []
+    for name in chosen:
+        blob, down_err = download_name(name)
+        if down_err:
+            return ConsolidateResult(ok=False, message=down_err)
+        chunks.append(blob)
+    return _finish_consolidated(
+        merge_jsonl_lines(chunks),
+        upload_file=upload_file,
+        fetch_catalog=fetch_catalog,
+        upload_catalog=upload_catalog,
+        progress=progress,
+    )
+
+
+def _consolidate_live(
+    folder_url: str,
+    file_url: str,
+    target: dict[str, str],
+    progress: Callable[[float, str], None] | None,
+) -> ConsolidateResult:
+    from services.catalog_publish import _upload_catalog_text, fetch_remote_catalog_text
+    from services.sharepoint_manager import (
+        PnPWebLoginSession,
+        enviar_por_unique_id,
+        parsear_link_pasta_sharepoint,
+        parsear_link_sharepoint,
+    )
+
+    cat_url = config.REMOTE_CATALOG_URL
+    if not cat_url:
+        return ConsolidateResult(ok=False, message="catalog.remote_url nao configurado.")
+    try:
+        site = str(parsear_link_sharepoint(cat_url).get("site_url") or "")
+    except ValueError as exc:
+        return ConsolidateResult(ok=False, message=str(exc))
+    if not site:
+        return ConsolidateResult(ok=False, message="Site do catalog.remote_url nao determinado.")
+    session = PnPWebLoginSession(site, progress=progress)
+    try:
+        start_err = session.start()
+        if start_err:
+            return ConsolidateResult(ok=False, message=start_err)
+        _report(progress, "Baixando lotes...")
+        listed = session.list_folder_files(folder_url)
+        if not listed.ok:
+            return ConsolidateResult(
+                ok=False,
+                message=listed.message or "Nao foi possivel ler a pasta.",
+            )
+        chosen = jsonl_names(list(listed.files or []))
+        if not chosen:
+            return ConsolidateResult(ok=False, message="Nenhum lote .jsonl na pasta.")
+        folder_info = parsear_link_pasta_sharepoint(folder_url)
+        base = str(folder_info.get("caminho_sp") or "").strip("/")
+        site_url = str(folder_info.get("site_url") or "")
+        chunks: list[bytes] = []
+        tmp = Path(tempfile.mkdtemp(prefix="suite-telemetria-lotes-"))
+        try:
+            for name in chosen:
+                caminho = f"{base}/{name}" if base else name
+                result = session.download(
+                    {
+                        "tipo": "path",
+                        "site_url": site_url,
+                        "caminho_sp": caminho,
+                        "nome_arquivo": name,
+                    },
+                    str(tmp),
+                    name,
+                )
+                path = getattr(result, "path", None)
+                if not getattr(result, "ok", False) or path is None or not Path(path).is_file():
+                    return ConsolidateResult(ok=False, message="Nao foi possivel baixar os lotes.")
+                chunks.append(Path(path).read_bytes())
+        finally:
+            try:
+                for child in tmp.iterdir():
+                    child.unlink(missing_ok=True)
+                tmp.rmdir()
+            except OSError:
+                pass
+
+        def upload_body(body: str) -> tuple[bool, str]:
+            folder = Path(tempfile.mkdtemp(prefix="suite-telemetria-json-"))
+            dest = folder / "telemetria.json"
+            try:
+                dest.write_text(body, encoding="utf-8")
+                result = enviar_por_unique_id(
+                    dest,
+                    site_url=target["site_url"],
+                    unique_id=target["unique_id"],
+                    session=session,
+                )
+                if not getattr(result, "ok", False):
+                    return False, result.message or "Nao foi possivel gravar telemetria.json."
+                return True, ""
+            finally:
+                try:
+                    dest.unlink(missing_ok=True)
+                    folder.rmdir()
+                except OSError:
+                    pass
+
+        def fetch() -> tuple[str, str]:
+            return fetch_remote_catalog_text(session=session)
+
+        saved: list[Any] = []
+
+        def upload_catalog(data: dict[str, Any]) -> tuple[bool, str, Any]:
+            outcome = _upload_catalog_text(data, progress, session=session)
+            if outcome.ok:
+                saved.append(outcome)
+            return outcome.ok, outcome.message, outcome.catalog
+
+        result = _finish_consolidated(
+            merge_jsonl_lines(chunks),
+            upload_file=upload_body,
+            fetch_catalog=fetch,
+            upload_catalog=upload_catalog,
+            progress=progress,
+        )
+        if result.ok and saved:
+            result.fingerprint = str(getattr(saved[-1], "fingerprint", "") or "")
+        return result
+    finally:
+        session.close()
 
 
 def publish_telemetria_block(data: dict[str, Any], *, url: str, pasta: str) -> str:

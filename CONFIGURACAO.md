@@ -14,7 +14,7 @@ abertura do programa.
 | `tips.example.json` | `tips.json` no SharePoint | Corpo das dicas (`titulo` e `texto`). Nao e o bloco do catalogo |
 | `links.example.json` | `links.json` no SharePoint | Corpo dos links (grupos com `titulo`, `descricao` e `url`). Nao e o bloco do catalogo |
 | `feedback.example.json` | `feedback.json` no SharePoint | Lista de envios. Nao e o bloco do catalogo |
-| `telemetria.example.json` | lote `telemetria-<usuario>-<data>.jsonl` na pasta | Um lote, uma linha JSON por evento. Nao e o bloco do catalogo |
+| `telemetria.example.json` | `telemetria.json` no link do arquivo | Consolidado dos lotes. Nao e o bloco do catalogo nem os .jsonl da pasta |
 | `assets/branding/*.example.png` | `logo.png` / `hero.png` / `window_icon.png` | Logo sidebar, banner home, icone janela |
 | `scripts/*.ps1` | (fixos) | Download/upload via PnP |
 
@@ -400,11 +400,19 @@ JSON por evento: `usuario`, `quando`, `acao`, `app`, `versao`; `duracao_s` so
 em `encerrou`). `usuario` e so a parte depois da barra. `quando` usa o mesmo
 formato do feedback, em America/Sao_Paulo.
 
-Um lote de exemplo, nao o bloco `telemetria` do `catalog.json`, esta em
+`pasta` e o link da pasta (AllItems, caminho direto ou link `:f:` da pasta).
+O envio usa o mesmo upload de pasta de Dicas, Links e Feedback. Um
+`download.aspx?UniqueId=` nao e pasta: esse formato so regrava o arquivo
+do link. Cada lote continua um arquivo novo
+`telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl` dentro da pasta indicada.
+Os .jsonl da pasta nao sao regravados.
+
+**Consolidar**, na aba, baixa todos os `.jsonl` dessa pasta, junta as linhas
+sem repetir a mesma linha e grava um unico `telemetria.json` no link do
+arquivo, no mesmo envio do `feedback.json`. `telemetria.versao` sobe 1 so
+se esse arquivo foi gravado. O exemplo desse consolidado esta em
 [`telemetria.example.json`](telemetria.example.json), na raiz, ao lado de
-`feedback.example.json`. Nao e um array: cada evento e uma linha. No
-SharePoint cada envio continua um arquivo novo
-`telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl`.
+`feedback.example.json`. Falha de pasta ou de link nao interrompe a Suite.
 
 A Suite grava `abriu_suite` (app `suite`), `executou`, `encerrou`, `baixou`,
 `atualizou` e `desinstalou`. Ao fechar, e na abertura seguinte se ainda houver

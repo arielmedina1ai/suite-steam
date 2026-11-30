@@ -102,6 +102,7 @@ def bind_catalog_view(
     telemetria: TelemetriaCatalogState | None = None,
     on_telemetria_save: Callable[[], None] | None = None,
     on_telemetria_field: Callable[[str, str], None] | None = None,
+    on_telemetria_consolidate: Callable[[], None] | None = None,
     telemetria_layout: ft.Column | None = None,
     telemetria_body: ft.Container | None = None,
 ) -> None:
@@ -124,6 +125,7 @@ def bind_catalog_view(
             on_save=on_telemetria_save or (lambda: None),
             on_field=on_telemetria_field or (lambda _key, _value: None),
             on_reopen=on_reopen,
+            on_consolidate=on_telemetria_consolidate,
             holder=telemetria_body,
         )
         telemetria_layout.expand = True

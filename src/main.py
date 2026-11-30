@@ -1687,6 +1687,58 @@ class SuiteApp:
         self.telemetria_form.hold_scroll = False
         self._render()
 
+    def _telemetria_consolidate(self) -> None:
+        if not self.can_publish or self._catalog_forms_busy():
+            return
+        self.telemetria_form.busy = True
+        self.telemetria_form.conflict = False
+        self.telemetria_form.hold_scroll = True
+        self.telemetria_form.notice = ""
+        self.telemetria_form.notice_ok = False
+        self.telemetria_form.message = "Baixando lotes..."
+        self.telemetria_form.progress = -1.0
+        self._render()
+        self.page.run_thread(self._telemetria_consolidate_worker)
+
+    def _telemetria_consolidate_worker(self) -> None:
+        from services.telemetria import ConsolidateResult, consolidate_telemetria
+
+        try:
+            result = consolidate_telemetria(
+                folder_url=self.catalog.telemetria.pasta,
+                file_url=self.catalog.telemetria.url,
+                progress=self._on_telemetria_progress,
+            )
+        except Exception:
+            result = ConsolidateResult(ok=False, message="Nao foi possivel consolidar.")
+        self.telemetria_form.busy = False
+        self.telemetria_form.progress = None
+        self.telemetria_form.hold_scroll = True
+        if not result.ok:
+            self.telemetria_form.message = result.message
+            self._render()
+            self.telemetria_form.hold_scroll = False
+            return
+        if result.catalog is not None:
+            self.catalog = result.catalog
+            self._apply_gerencia_filter()
+            self.telemetria_form.url = self.catalog.telemetria.url
+            self.telemetria_form.versao = self.catalog.telemetria.versao
+            self.telemetria_form.dest_folder = self.catalog.telemetria.pasta
+        elif result.versao:
+            self.telemetria_form.versao = result.versao
+        fp = result.fingerprint or fingerprint_cache_file()
+        self.telemetria_form.fingerprint = fp
+        self.publish_form.fingerprint = fp
+        if result.catalog is not None:
+            self.structure = structure_from_catalog(self.catalog, fp)
+        self.telemetria_form.notice = "Telemetria consolidada."
+        self.telemetria_form.notice_ok = True
+        self.telemetria_form.message = ""
+        self.telemetria_form.conflict = False
+        self.telemetria_form.hold_scroll = False
+        self._render()
+
     def _select_setor(self, setor_id: str) -> None:
         self._leave_app_screen()
         self.selected_setor = setor_id
@@ -3527,6 +3579,7 @@ class SuiteApp:
                 telemetria=self.telemetria_form,
                 on_telemetria_save=self._telemetria_save,
                 on_telemetria_field=self._telemetria_field,
+                on_telemetria_consolidate=self._telemetria_consolidate,
                 telemetria_layout=self._telemetria_layout,
                 telemetria_body=self._sess_telemetria,
             )

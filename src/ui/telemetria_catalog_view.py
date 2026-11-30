@@ -18,6 +18,7 @@ def bind_telemetria_form(
     on_field: Callable[[str, str], None],
     on_reopen: Callable[[], None],
     holder: ft.Container,
+    on_consolidate: Callable[[], None] | None = None,
 ) -> None:
     done_text = form.notice if form.notice else ("" if form.busy else form.message)
     bind_form_section(
@@ -46,7 +47,9 @@ def bind_telemetria_form(
             ),
             ft.Text(
                 "Cole o link do arquivo e a pasta de destino. Salvar grava o link "
-                "no catalogo, como foi colado. Cada lote sobe um arquivo novo na pasta.",
+                "no catalogo, como foi colado. Cada lote sobe um arquivo novo na pasta. "
+                "Consolidar baixa esses lotes, junta as linhas sem repetir e grava "
+                "telemetria.json no link do arquivo.",
                 size=12,
                 color="#8AA797",
             ),
@@ -92,6 +95,16 @@ def bind_telemetria_form(
                         icon=ft.Icons.SAVE,
                         disabled=form.busy or not (form.url or "").strip(),
                         on_click=lambda e: on_save(),
+                    ),
+                    ft.OutlinedButton(
+                        content="Consolidar",
+                        icon=ft.Icons.DOWNLOAD,
+                        disabled=(
+                            form.busy
+                            or not (form.url or "").strip()
+                            or not (form.dest_folder or "").strip()
+                        ),
+                        on_click=lambda e: on_consolidate() if on_consolidate else None,
                     ),
                     ft.TextButton(
                         content="Reabrir catalogo",

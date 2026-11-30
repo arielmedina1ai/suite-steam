@@ -231,15 +231,28 @@ def parsear_link_pasta_sharepoint(url: str) -> dict:
     parsed = urlparse(url)
     base = f"{parsed.scheme}://{parsed.netloc}"
 
-    if "AllItems.aspx" in url:
-        params = parse_qs(parsed.query)
-        if "id" in params:
-            id_path = unquote(params["id"][0])
-            partes = id_path.strip("/").split("/")
-            site_path = "/" + "/".join(partes[:2])
-            site_url = base + site_path
-            caminho_pasta = "/".join(partes[2:])
-            return {"site_url": site_url, "caminho_sp": caminho_pasta}
+    # UniqueId aponta um arquivo. O upload de pasta nao usa esse link.
+    if "download.aspx" in parsed.path.lower() and "uniqueid=" in url.lower():
+        raise ValueError(f"Link de arquivo UniqueId nao e pasta: {url}")
+
+    if "allitems.aspx" in parsed.path.lower():
+        params = {key.lower(): values for key, values in parse_qs(parsed.query).items()}
+        raw_id = ""
+        for key in ("id", "rootfolder"):
+            values = params.get(key) or []
+            if values and str(values[0]).strip():
+                raw_id = str(values[0])
+                break
+        if raw_id:
+            id_path = unquote(raw_id).strip()
+            if "://" in id_path:
+                id_path = urlparse(id_path).path
+            partes = [p for p in id_path.strip("/").split("/") if p]
+            if len(partes) >= 3:
+                site_path = "/" + "/".join(partes[:2])
+                site_url = base + site_path
+                caminho_pasta = "/".join(partes[2:])
+                return {"site_url": site_url, "caminho_sp": caminho_pasta}
 
     if any(
         p in url
@@ -254,8 +267,14 @@ def parsear_link_pasta_sharepoint(url: str) -> dict:
         ]
     ):
         info = parsear_link_sharepoint(url)
-        partes = (info.get("caminho_sp") or "").split("/")
-        caminho_pasta = "/".join(partes[:-1]) if info.get("nome_arquivo") else "/".join(partes)
+        partes = [p for p in str(info.get("caminho_sp") or "").split("/") if p]
+        # :f: e a propria pasta. Nos outros links o ultimo trecho e o arquivo.
+        if "/:f:/" in url.lower() or not info.get("nome_arquivo"):
+            caminho_pasta = "/".join(partes)
+        else:
+            caminho_pasta = "/".join(partes[:-1])
+        if not caminho_pasta:
+            raise ValueError(f"Formato de URL do SharePoint nao reconhecido: {url}")
         return {"site_url": info["site_url"], "caminho_sp": caminho_pasta}
 
     path = unquote(parsed.path).strip("/")
