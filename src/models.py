@@ -138,22 +138,30 @@ class FeedbackInfo:
 
 @dataclass
 class TelemetriaInfo:
-    """Bloco opcional catalog.json > telemetria. A url e a pasta do SharePoint.
+    """Bloco opcional catalog.json > telemetria.
 
-    Sem url, a Suite so grava o jsonl local.
+    ``url`` e o link do arquivo, no mesmo formato de dicas, links e feedback.
+    ``pasta`` e a pasta para onde cada lote novo sobe. Sem pasta, so grava local.
     """
 
     url: str = ""
+    versao: str = ""
+    pasta: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "TelemetriaInfo":
         if not isinstance(data, dict):
             return cls()
-        return cls(url=str(data.get("url", "")).strip())
+        return cls(
+            url=str(data.get("url", "")).strip(),
+            versao=str(data.get("versao", "")).strip(),
+            pasta=str(data.get("pasta", "")).strip(),
+        )
 
     @property
     def configured(self) -> bool:
-        return bool(self.url)
+        """Os dois campos do ponteiro precisam existir, como nas outras abas."""
+        return bool(self.url and self.versao)
 
 
 @dataclass

@@ -16,17 +16,20 @@ import flet as ft
 
 import config
 from models import CatalogData, parse_catalog_dict
-from services.catalog_publish import PublishFormState, StructureFormState
+from services.catalog_publish import PublishFormState, PublishOutcome, StructureFormState
 from services.telemetria import (
     TelemetriaCatalogState,
     build_event,
     filename_usuario,
     leading_valid_blob,
     note_open_mark,
+    publish_telemetria_block,
     read_events,
     record_event,
     remote_filename,
+    save_telemetria_pointer,
     send_pending,
+    telemetry_folder_url,
     telemetry_path,
     telemetry_usuario,
     upload_new_file,
@@ -362,9 +365,13 @@ class AbaTests(unittest.TestCase):
         self.assertEqual(nomes.index("Telemetria"), nomes.index("Feedback") + 1)
         self.assertIs(host.content, layout)
         tela = "\n".join(_texts(host))
+        self.assertIn("Selecionar ou adicionar", tela)
+        self.assertIn("Link", tela)
+        self.assertIn("Pasta destino", tela)
         self.assertIn("O registro esta ativo neste computador.", tela)
         self.assertIn("Ninguem preenche formulario.", tela)
         self.assertNotIn("Escreva", tela)
+        self.assertNotIn("Escolher arquivo", tela)
 
     def test_catalogo_antigo_sem_ponteiro_continua_valendo(self) -> None:
         catalog = parse_catalog_dict({"apps": [{"id": "a", "nome": "Relatorio"}]})
@@ -375,6 +382,61 @@ class AbaTests(unittest.TestCase):
             json.loads((ROOT / "catalog.example.json").read_text(encoding="utf-8"))
         )
         self.assertIn("UniqueId=", exemplo.telemetria.url)
+        self.assertEqual(exemplo.telemetria.versao, "1")
+        self.assertIn("AllItems.aspx", exemplo.telemetria.pasta)
+        self.assertTrue(exemplo.telemetria.configured)
+        self.assertEqual(telemetry_folder_url(exemplo.telemetria), exemplo.telemetria.pasta)
+        self.assertNotEqual(telemetry_folder_url(exemplo.telemetria), exemplo.telemetria.url)
+        so_arquivo = parse_catalog_dict({"telemetria": {"url": UNIQUE}})
+        self.assertFalse(so_arquivo.telemetria.configured)
+        self.assertEqual(telemetry_folder_url(so_arquivo.telemetria), "")
+
+    def test_salvar_grava_arquivo_e_pasta_sem_regravar_lote(self) -> None:
+        form = TelemetriaCatalogState(url=UNIQUE + "  ", dest_folder=PASTA)
+        capturado: dict = {}
+
+        def upload(data: dict) -> PublishOutcome:
+            capturado["data"] = data
+            return PublishOutcome(
+                ok=True,
+                message="ok",
+                catalog=parse_catalog_dict(data),
+                fingerprint="fp",
+            )
+
+        with patch("services.sharepoint_manager.enviar_por_unique_id") as overwrite:
+            resultado = save_telemetria_pointer(
+                form,
+                expected_fingerprint="",
+                fetch_text=lambda: (
+                    json.dumps(
+                        {"telemetria": {"url": "antiga", "versao": "2", "pasta": "velha"}}
+                    ),
+                    "",
+                ),
+                upload_catalog=upload,
+            )
+        overwrite.assert_not_called()
+        self.assertTrue(resultado.ok)
+        bloco = capturado["data"]["telemetria"]
+        self.assertEqual(bloco, {"url": UNIQUE, "versao": "3", "pasta": PASTA})
+        self.assertEqual(resultado.catalog.telemetria.url, UNIQUE)
+        self.assertEqual(telemetry_folder_url(resultado.catalog.telemetria), PASTA)
+        vazio = save_telemetria_pointer(
+            TelemetriaCatalogState(dest_folder=PASTA),
+            expected_fingerprint="",
+            fetch_text=lambda: ("{}", ""),
+            upload_catalog=lambda data: PublishOutcome(ok=True),
+        )
+        self.assertFalse(vazio.ok)
+        self.assertIn("link", vazio.message.lower())
+
+    def test_bloco_sobe_versao_e_separa_pasta_do_arquivo(self) -> None:
+        data = {"telemetria": {"url": "arquivo-antigo", "versao": "4", "pasta": "pasta-antiga"}}
+        versao = publish_telemetria_block(data, url=UNIQUE, pasta=PASTA)
+        self.assertEqual(versao, "5")
+        self.assertEqual(data["telemetria"]["url"], UNIQUE)
+        self.assertEqual(data["telemetria"]["pasta"], PASTA)
 
 
 if __name__ == "__main__":

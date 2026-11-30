@@ -104,7 +104,9 @@ Estrutura completa (veja `catalog.example.json`):
     "confirmacao": "Feedback enviado."
   },
   "telemetria": {
-    "url": "https://empresa.sharepoint.com/teams/seu-time/_layouts/15/download.aspx?UniqueId=..."
+    "url": "https://empresa.sharepoint.com/teams/seu-time/_layouts/15/download.aspx?UniqueId=...",
+    "versao": "1",
+    "pasta": "https://empresa.sharepoint.com/sites/seu-site/Documentos%20Compartilhados/Forms/AllItems.aspx?id=%2Fsites%2Fseu-site%2FDocumentos%20Compartilhados%2Fpasta-telemetria"
   },
   "gerencia_geral": "Geral",
   "gerencias": [
@@ -387,9 +389,10 @@ no `feedback.json` nao e regravada.
 
 ### Telemetria (opcional)
 
-O bloco `telemetria` aponta para uma pasta no SharePoint, nao para um arquivo
-unico. `url` pode ser `download.aspx?UniqueId=` da pasta ou o link de pasta
-que o upload ja aceita. Sem `url`, a Suite so grava na maquina.
+O bloco `telemetria` segue o formato de `dicas`, `links` e `feedback`: `url`
+e o link do arquivo (`download.aspx?UniqueId=` colado como esta) e `versao`.
+`pasta` e o link da pasta para onde cada lote novo sobe. Sem `pasta`, a Suite
+so grava na maquina. O envio nao usa `url` e nao regrava um arquivo compartilhado.
 
 O arquivo local e `%LOCALAPPDATA%/<app.data_dir>/telemetria.jsonl` (uma linha
 JSON por evento: `usuario`, `quando`, `acao`, `app`, `versao`; `duracao_s` so
@@ -399,13 +402,14 @@ formato do feedback, em America/Sao_Paulo.
 A Suite grava `abriu_suite` (app `suite`), `executou`, `encerrou`, `baixou`,
 `atualizou` e `desinstalou`. Ao fechar, e na abertura seguinte se ainda houver
 linha, sobe um arquivo novo `telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl`
-para essa pasta, com a sessao PnP WebLogin. Nao baixa nem regrava um arquivo
-compartilhado. Se o envio falha, as linhas ficam para a proxima vez.
+para `pasta`, com a sessao PnP WebLogin. Se o envio falha, as linhas ficam
+para a proxima vez.
 
 A aba **Telemetria** fica logo depois de **Feedback**, com o mesmo acesso de
-`publish.users`. Nao ha formulario para a pessoa preencher. A aba mostra que
-o registro esta ativo e deixa quem publica informar a pasta. **Salvar** grava
-a url no `catalog.json` como foi colada.
+`publish.users`. Os campos sao **Link** e **Pasta destino**. Nao ha formulario
+para a pessoa preencher. A aba mostra que o registro esta ativo. **Salvar**
+grava o link do arquivo no `catalog.json` como foi colado, grava a pasta e
+sobe `versao` em 1 so se esse envio do catalogo der certo.
 
 ### Gerencias
 
@@ -567,7 +571,7 @@ notificacao (Abrir / Sair). Minimizar deixa a janela na barra de tarefas. **Inic
 - **Tutorial** (contornado, so com o app instalado e se houver markdown ou video)
 - **Atualizar versao** (quando `versao` do catalogo difere da instalada; se **esse**
   processo estiver aberto, o hub encerra, instala e reabre)
-- **Catalogo** (so se o login Windows estiver em `publish.users`): abas Publicar (criar/editar apps), Estrutura (gerencias, setores, sub-setores), Links (links.json), Dicas (tips.json), Feedback (ponteiro e leitura do feedback.json) e Telemetria (registro ativo e pasta do SharePoint); envio para `publish.folder_url`
+- **Catalogo** (so se o login Windows estiver em `publish.users`): abas Publicar (criar/editar apps), Estrutura (gerencias, setores, sub-setores), Links (links.json), Dicas (tips.json), Feedback (ponteiro e leitura do feedback.json) e Telemetria (registro ativo, link do arquivo e pasta do SharePoint); envio para `publish.folder_url`
 - Barra de progresso com percentual durante download/update (indeterminado no WebLogin)
 - **Enviar para SharePoint** (se houver `upload_url`)
 - **Desinstalar**

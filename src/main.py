@@ -89,6 +89,7 @@ from services.telemetria import (
     note_open_mark,
     record_event,
     send_pending,
+    telemetry_folder_url,
 )
 from services.tips import (
     TIP_ROTATE_SECONDS,
@@ -395,7 +396,7 @@ class SuiteApp:
 
     def _telemetry_folder_url(self) -> str:
         info = getattr(self.catalog, "telemetria", None)
-        return str(getattr(info, "url", "") or "")
+        return telemetry_folder_url(info)
 
     def _flush_telemetry_on_open(self) -> None:
         if getattr(self, "_telemetry_open_flushed", False):
@@ -1600,6 +1601,9 @@ class SuiteApp:
         form = self.telemetria_form
         info = getattr(self.catalog, "telemetria", None)
         form.url = str(getattr(info, "url", "") or "")
+        form.versao = str(getattr(info, "versao", "") or "")
+        pasta = str(getattr(info, "pasta", "") or "")
+        form.dest_folder = pasta or config.PUBLISH_FOLDER_URL
         form.fingerprint = self.publish_form.fingerprint or fingerprint_cache_file()
         form.busy = False
         form.conflict = False
@@ -1613,8 +1617,12 @@ class SuiteApp:
     def _telemetria_field(self, key: str, value: str) -> None:
         if key == "url":
             self.telemetria_form.url = value or ""
-            self.telemetria_form.notice = ""
-            self.telemetria_form.notice_ok = False
+        elif key == "dest_folder":
+            self.telemetria_form.dest_folder = value or ""
+        else:
+            return
+        self.telemetria_form.notice = ""
+        self.telemetria_form.notice_ok = False
 
     def _telemetria_save(self) -> None:
         if not self.can_publish or self._catalog_forms_busy():
@@ -1666,6 +1674,8 @@ class SuiteApp:
             self.catalog = result.catalog
             self._apply_gerencia_filter()
             self.telemetria_form.url = self.catalog.telemetria.url
+            self.telemetria_form.versao = self.catalog.telemetria.versao
+            self.telemetria_form.dest_folder = self.catalog.telemetria.pasta
         fp = result.fingerprint or fingerprint_cache_file()
         self.telemetria_form.fingerprint = fp
         self.publish_form.fingerprint = fp

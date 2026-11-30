@@ -1,4 +1,4 @@
-"""Aba Telemetria: o registro ja esta ativo. Quem publica informa a pasta."""
+"""Aba Telemetria: link do arquivo e pasta, no formato das outras abas."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -22,8 +22,34 @@ def bind_telemetria_form(
     done_text = form.notice if form.notice else ("" if form.busy else form.message)
     bind_form_section(
         holder,
-        "Registro",
+        "Selecionar ou adicionar",
         [
+            option7_text(
+                "Link",
+                form.url,
+                changed=False,
+                on_commit=lambda value: on_field("url", value),
+                is_changed=lambda: False,
+                multiline=True,
+                min_lines=2,
+                max_lines=4,
+            ),
+            option7_text(
+                "Pasta destino",
+                form.dest_folder,
+                changed=False,
+                on_commit=lambda value: on_field("dest_folder", value),
+                is_changed=lambda: False,
+                multiline=True,
+                min_lines=2,
+                max_lines=4,
+            ),
+            ft.Text(
+                "Cole o link do arquivo e a pasta de destino. Salvar grava o link "
+                "no catalogo, como foi colado. Cada lote sobe um arquivo novo na pasta.",
+                size=12,
+                color="#8AA797",
+            ),
             ft.Text(
                 "O registro esta ativo neste computador.",
                 size=14,
@@ -33,22 +59,6 @@ def bind_telemetria_form(
             ft.Text(
                 "Ninguem preenche formulario. A Suite grava abertura, execucao, "
                 "saida, download, atualizacao e desinstalacao.",
-                size=12,
-                color="#8AA797",
-            ),
-            option7_text(
-                "Pasta destino",
-                form.url,
-                changed=False,
-                on_commit=lambda value: on_field("url", value),
-                is_changed=lambda: False,
-                multiline=True,
-                min_lines=2,
-                max_lines=4,
-            ),
-            ft.Text(
-                "Cole o link da pasta no SharePoint. UniqueId ou o link de pasta. "
-                "Sem pasta, o registro fica so neste computador.",
                 size=12,
                 color="#8AA797",
             ),
@@ -80,7 +90,7 @@ def bind_telemetria_form(
                     ft.FilledButton(
                         content="Salvar",
                         icon=ft.Icons.SAVE,
-                        disabled=form.busy,
+                        disabled=form.busy or not (form.url or "").strip(),
                         on_click=lambda e: on_save(),
                     ),
                     ft.TextButton(

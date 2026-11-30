@@ -390,19 +390,35 @@ def upload_new_file(session, local: Path, folder_url: str, remote_name: str) -> 
         return False
 
 
-def publish_telemetria_block(data: dict[str, Any], *, url: str) -> None:
-    """Grava a url da pasta como foi colada. Nao mexe em outro arquivo."""
+def telemetry_folder_url(info: Any) -> str:
+    """Pasta do catalogo. O link do arquivo nao e destino de envio."""
+    return str(getattr(info, "pasta", "") or "").strip()
+
+
+def publish_telemetria_block(data: dict[str, Any], *, url: str, pasta: str) -> str:
+    """Grava o link do arquivo e a pasta. A versao sobe 1. Nao regrava um jsonl."""
+    from services.tips import bump_dicas_version
+
     block = data.get("telemetria")
-    updated = dict(block) if isinstance(block, dict) else {}
-    updated["url"] = (url or "").strip()
-    data["telemetria"] = updated
+    current = ""
+    if isinstance(block, dict):
+        current = str(block.get("versao") or "").strip()
+    versao = bump_dicas_version(current)
+    data["telemetria"] = {
+        "url": (url or "").strip(),
+        "versao": versao,
+        "pasta": (pasta or "").strip(),
+    }
+    return versao
 
 
 @dataclass
 class TelemetriaCatalogState:
-    """Aba Telemetria: o registro ja esta ativo; a pasta e so o ponteiro."""
+    """Aba Telemetria: link do arquivo, pasta de destino e o registro ativo."""
 
     url: str = ""
+    dest_folder: str = ""
+    versao: str = ""
     fingerprint: str = ""
     busy: bool = False
     message: str = ""
@@ -422,7 +438,7 @@ def save_telemetria_pointer(
     fetch_text: Callable[[], tuple[str, str]] | None = None,
     upload_catalog: Callable[[dict[str, Any]], Any] | None = None,
 ):
-    """Grava telemetria.url no catalog.json. Nao envia o jsonl."""
+    """Grava url e pasta no catalog.json. Nao envia o jsonl."""
     from services.catalog_publish import (
         PublishOutcome,
         _upload_catalog_text,
@@ -436,6 +452,9 @@ def save_telemetria_pointer(
             progress(pct, msg)
 
     stored = form.url or ""
+    if not stored.strip():
+        return PublishOutcome(ok=False, message="Cole o link do arquivo.")
+    pasta = form.dest_folder or ""
 
     def _apply(text: str):
         remote_fp = catalog_fingerprint(text)
@@ -455,7 +474,7 @@ def save_telemetria_pointer(
             return PublishOutcome(ok=False, message=f"Catalogo remoto invalido: {exc}")
         if not isinstance(data, dict):
             return PublishOutcome(ok=False, message="Catalogo remoto invalido.")
-        publish_telemetria_block(data, url=stored)
+        publish_telemetria_block(data, url=stored, pasta=pasta)
         return data, remote_fp
 
     if fetch_text is not None or upload_catalog is not None:
