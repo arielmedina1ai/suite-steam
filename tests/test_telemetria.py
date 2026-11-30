@@ -37,6 +37,11 @@ from services.telemetria import (
     telemetry_path,
     telemetry_usuario,
     upload_new_file,
+    resumir_telemetria,
+    load_consolidated_copy,
+    read_consolidated_version,
+    save_consolidated_copy,
+    sync_consolidated,
 )
 from services.sharepoint_manager import SharePointResult
 from ui.catalog_view import bind_catalog_view
@@ -387,8 +392,110 @@ class AbaTests(unittest.TestCase):
         self.assertIn("Pasta destino", tela)
         self.assertIn("O registro esta ativo neste computador.", tela)
         self.assertIn("Ninguem preenche formulario.", tela)
+        self.assertIn("Consolidar", tela)
+        self.assertIn("Ainda nao ha consolidado.", tela)
+        self.assertNotIn("Por acao", tela)
+        self.assertEqual(len(layout.controls), 2)
         self.assertNotIn("Escreva", tela)
         self.assertNotIn("Escolher arquivo", tela)
+
+    def test_painel_le_o_consolidado(self) -> None:
+        eventos = json.loads((ROOT / "telemetria.example.json").read_text(encoding="utf-8"))
+        resumo = resumir_telemetria(eventos)
+        self.assertEqual(resumo["total"], 6)
+        self.assertIn(("Abriu a Suite", 1), resumo["por_acao"])
+        self.assertEqual(dict(resumo["por_usuario"]), {"maria": 6})
+        self.assertEqual(dict(resumo["por_app"])["relatorio-producao"], 3)
+        row = ft.Row()
+        host = ft.Container()
+        layout = ft.Column()
+        holder = ft.Container()
+
+        def noop(*_args, **_kwargs):
+            return None
+
+        bind_catalog_view(
+            CatalogData(),
+            PublishFormState(),
+            StructureFormState(),
+            "telemetria",
+            on_tab=noop,
+            on_select_app=noop,
+            on_save=noop,
+            on_cancel=noop,
+            on_pick=noop,
+            on_field=noop,
+            on_reopen=noop,
+            on_structure_select=noop,
+            on_structure_field=noop,
+            on_structure_toggle_app=noop,
+            on_structure_new=noop,
+            on_structure_new_subsetor=noop,
+            on_structure_delete=noop,
+            on_structure_save=noop,
+            on_structure_reopen=noop,
+            tab_row=row,
+            session_host=host,
+            publish_layout=ft.Column(),
+            estrutura_layout=ft.Row(),
+            publish_select=ft.Container(),
+            publish_edit=ft.Container(),
+            structure_select=ft.Container(),
+            structure_edit=ft.Container(),
+            telemetria=TelemetriaCatalogState(
+                url=UNIQUE,
+                dest_folder=PASTA,
+                events=eventos,
+            ),
+            telemetria_layout=layout,
+            telemetria_body=holder,
+        )
+        tela = "\n".join(_texts(host))
+        self.assertIn("Link", tela)
+        self.assertIn("Pasta destino", tela)
+        self.assertIn("Consolidar", tela)
+        self.assertIn("Por acao", tela)
+        self.assertIn("Por app", tela)
+        self.assertIn("Por usuario", tela)
+        self.assertIn("Abriu a Suite", tela)
+        self.assertNotIn("Ainda nao ha consolidado.", tela)
+
+    def test_leitura_falha_nao_apaga_o_consolidado(self) -> None:
+        class Catalogo:
+            class Bloco:
+                url = UNIQUE
+                versao = "4"
+
+            telemetria = Bloco()
+
+        class Falha:
+            ok = False
+            path = None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "telemetria.json"
+            versao = Path(tmp) / "telemetria.versao"
+            corpo = consolidated_document(
+                [
+                    {
+                        "usuario": "maria",
+                        "quando": "2026-11-03 15:04:05",
+                        "acao": "abriu_suite",
+                        "app": "suite",
+                        "versao": "0.2.0",
+                    }
+                ]
+            )
+            save_consolidated_copy(corpo, "1", path=dest, version_path=versao)
+            status = sync_consolidated(
+                Catalogo(),
+                download=lambda _url, _path: Falha(),
+                dest=dest,
+                version_path=versao,
+            )
+            self.assertEqual(status, "failed")
+            self.assertEqual(load_consolidated_copy(dest)[0]["usuario"], "maria")
+            self.assertEqual(read_consolidated_version(versao), "1")
 
     def test_catalogo_antigo_sem_ponteiro_continua_valendo(self) -> None:
         catalog = parse_catalog_dict({"apps": [{"id": "a", "nome": "Relatorio"}]})

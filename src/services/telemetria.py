@@ -10,7 +10,7 @@ import json
 import os
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -430,6 +430,202 @@ def consolidated_document(events: list[dict[str, Any]]) -> str:
     return json.dumps(events, indent=2, ensure_ascii=False) + "\n"
 
 
+ACAO_ROTULO = {
+    "abriu_suite": "Abriu a Suite",
+    "executou": "Executou",
+    "encerrou": "Encerrou",
+    "baixou": "Baixou",
+    "atualizou": "Atualizou",
+    "desinstalou": "Desinstalou",
+}
+
+
+def parse_consolidated_events(text: str) -> list[dict[str, Any]]:
+    """Le o telemetria.json consolidado. Texto vazio ou invalido vira lista vazia."""
+    raw = (text or "").strip()
+    if not raw or raw.startswith("<"):
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(data, dict):
+        nested = data.get("eventos")
+        data = nested if isinstance(nested, list) else []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict)]
+
+
+def resumir_telemetria(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Totais por acao, app e usuario. So conta o que o consolidado tem."""
+    por_acao_n = {acao: 0 for acao in ACOES}
+    extras: dict[str, int] = {}
+    por_app: dict[str, int] = {}
+    por_usuario: dict[str, int] = {}
+    for item in events:
+        acao = str(item.get("acao") or "").strip()
+        if acao in por_acao_n:
+            por_acao_n[acao] += 1
+        elif acao:
+            extras[acao] = extras.get(acao, 0) + 1
+        app = str(item.get("app") or "").strip() or "sem app"
+        usuario = str(item.get("usuario") or "").strip() or "sem usuario"
+        por_app[app] = por_app.get(app, 0) + 1
+        por_usuario[usuario] = por_usuario.get(usuario, 0) + 1
+
+    def _ordem(contagem: dict[str, int]) -> list[tuple[str, int]]:
+        return sorted(contagem.items(), key=lambda par: (-par[1], par[0].lower()))
+
+    acoes = [(ACAO_ROTULO.get(acao, acao), por_acao_n[acao]) for acao in ACOES if por_acao_n[acao]]
+    acoes.extend(_ordem(extras))
+    return {
+        "total": len(events),
+        "por_acao": acoes,
+        "por_app": _ordem(por_app),
+        "por_usuario": _ordem(por_usuario),
+    }
+
+
+def load_consolidated_copy(path: Path | None = None) -> list[dict[str, Any]]:
+    dest = path or config.TELEMETRIA_CONSOLIDADO_FILE
+    try:
+        return parse_consolidated_events(dest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        return []
+
+
+def read_consolidated_version(path: Path | None = None) -> str:
+    version_path = path or config.TELEMETRIA_CONSOLIDADO_VERSION_FILE
+    try:
+        return version_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def save_consolidated_copy(
+    body: str,
+    versao: str,
+    *,
+    path: Path | None = None,
+    version_path: Path | None = None,
+) -> None:
+    """Grava a copia local so depois do arquivo. Nao mexe nos .jsonl."""
+    dest = path or config.TELEMETRIA_CONSOLIDADO_FILE
+    version_dest = version_path or config.TELEMETRIA_CONSOLIDADO_VERSION_FILE
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    writing = dest.with_name(dest.name + ".writing")
+    writing.write_text(body, encoding="utf-8")
+    writing.replace(dest)
+    version_dest.parent.mkdir(parents=True, exist_ok=True)
+    version_dest.write_text((versao or "").strip(), encoding="utf-8")
+
+
+def should_download_consolidated(
+    *,
+    url: str,
+    versao: str,
+    saved_versao: str,
+    local_exists: bool,
+) -> bool:
+    remote_url = (url or "").strip()
+    remote_versao = (versao or "").strip()
+    if not remote_url or not remote_versao:
+        return False
+    if (saved_versao or "").strip() == remote_versao and local_exists:
+        return False
+    return True
+
+
+def sync_consolidated(
+    catalog: Any,
+    *,
+    download: Callable[[str, Path], Any] | None = None,
+    dest: Path | None = None,
+    version_path: Path | None = None,
+) -> str:
+    """``skipped``, ``downloaded`` ou ``failed``. Falha nao levanta."""
+    try:
+        return _sync_consolidated(
+            catalog,
+            download=download,
+            dest=dest,
+            version_path=version_path,
+        )
+    except Exception:
+        return "failed"
+
+
+def _sync_consolidated(
+    catalog: Any,
+    *,
+    download: Callable[[str, Path], Any] | None,
+    dest: Path | None,
+    version_path: Path | None,
+) -> str:
+    info = getattr(catalog, "telemetria", None)
+    url = str(getattr(info, "url", "") or "").strip()
+    versao = str(getattr(info, "versao", "") or "").strip()
+    arquivo = dest or config.TELEMETRIA_CONSOLIDADO_FILE
+    versao_arquivo = version_path or config.TELEMETRIA_CONSOLIDADO_VERSION_FILE
+    if not should_download_consolidated(
+        url=url,
+        versao=versao,
+        saved_versao=read_consolidated_version(versao_arquivo),
+        local_exists=arquivo.is_file(),
+    ):
+        return "skipped"
+    partial = arquivo.with_name(arquivo.name + ".partial")
+    try:
+        if partial.is_file():
+            partial.unlink()
+    except OSError:
+        pass
+    baixar = download or _download_consolidated
+    try:
+        result = baixar(url, partial)
+    except Exception:
+        _quiet_remove(partial)
+        return "failed"
+    if not getattr(result, "ok", False):
+        _quiet_remove(partial)
+        return "failed"
+    source = getattr(result, "path", None) or partial
+    try:
+        text = Path(source).read_text(encoding="utf-8")
+        if text.lstrip().startswith("<"):
+            raise ValueError("consolidado invalido")
+        data = json.loads(text)
+        if not isinstance(data, list):
+            raise ValueError("consolidado invalido")
+        corpo = text if text.endswith("\n") else text + "\n"
+        save_consolidated_copy(corpo, versao, path=arquivo, version_path=versao_arquivo)
+    except (OSError, UnicodeError, ValueError):
+        _quiet_remove(partial)
+        return "failed"
+    _quiet_remove(partial)
+    return "downloaded"
+
+
+def _quiet_remove(path: Path) -> None:
+    try:
+        if path.is_file():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def _download_consolidated(url: str, dest: Path) -> Any:
+    from services.sharepoint_manager import baixar_do_sharepoint
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    return baixar_do_sharepoint(
+        link=url,
+        pasta_destino=dest.parent,
+        nome_arquivo=dest.name,
+    )
+
+
 def jsonl_names(names: list[str]) -> list[str]:
     found = [name for name in names if str(name).lower().endswith(".jsonl")]
     return sorted(found, key=str.lower)
@@ -456,6 +652,7 @@ class ConsolidateResult:
     catalog: Any = None
     fingerprint: str = ""
     count: int = 0
+    document: str = ""
 
 
 def consolidate_telemetria(
@@ -590,6 +787,7 @@ def _finish_consolidated(
         versao=versao,
         catalog=catalog,
         count=len(events),
+        document=body,
     )
 
 
@@ -771,6 +969,8 @@ class TelemetriaCatalogState:
     progress: float | None = None
     hold_scroll: bool = False
     select_scroll: float = 0.0
+    events: list[dict[str, Any]] = field(default_factory=list)
+    panel_busy: bool = False
 
 
 def save_telemetria_pointer(

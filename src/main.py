@@ -200,6 +200,7 @@ class SuiteApp:
         self.telemetria_form = TelemetriaCatalogState()
         self._telemetria_layout = ft.Column(expand=True, spacing=12)
         self._sess_telemetria = session_holder()
+        self._sess_telemetria_panel = session_holder()
         self._telemetry_prefix = b""
         self._telemetry_open_flushed = False
         self._tip_cycle: TipCycle | None = None
@@ -1596,6 +1597,46 @@ class SuiteApp:
             return
         if not form.fingerprint:
             self._fill_telemetria_from_catalog()
+        self._arm_telemetria_panel()
+
+    def _arm_telemetria_panel(self) -> None:
+        from services.telemetria import (
+            load_consolidated_copy,
+            read_consolidated_version,
+            should_download_consolidated,
+        )
+
+        form = self.telemetria_form
+        form.events = load_consolidated_copy()
+        info = getattr(self.catalog, "telemetria", None)
+        if form.panel_busy:
+            return
+        if not should_download_consolidated(
+            url=str(getattr(info, "url", "") or ""),
+            versao=str(getattr(info, "versao", "") or ""),
+            saved_versao=read_consolidated_version(),
+            local_exists=config.TELEMETRIA_CONSOLIDADO_FILE.is_file(),
+        ):
+            return
+        form.panel_busy = True
+        self.page.run_thread(self._telemetria_panel_worker)
+
+    def _telemetria_panel_worker(self) -> None:
+        from services.telemetria import load_consolidated_copy, sync_consolidated
+
+        try:
+            sync_consolidated(self.catalog)
+        except Exception:
+            pass
+        form = self.telemetria_form
+        form.panel_busy = False
+        form.events = load_consolidated_copy()
+        if self.catalog_tab != "telemetria" or self._confirm_open:
+            return
+        try:
+            self._render()
+        except Exception:
+            pass
 
     def _fill_telemetria_from_catalog(self) -> None:
         form = self.telemetria_form
@@ -1727,6 +1768,14 @@ class SuiteApp:
             self.telemetria_form.dest_folder = self.catalog.telemetria.pasta
         elif result.versao:
             self.telemetria_form.versao = result.versao
+        if result.document:
+            from services.telemetria import parse_consolidated_events, save_consolidated_copy
+
+            try:
+                save_consolidated_copy(result.document, result.versao or self.telemetria_form.versao)
+                self.telemetria_form.events = parse_consolidated_events(result.document)
+            except Exception:
+                pass
         fp = result.fingerprint or fingerprint_cache_file()
         self.telemetria_form.fingerprint = fp
         self.publish_form.fingerprint = fp
@@ -3582,6 +3631,7 @@ class SuiteApp:
                 on_telemetria_consolidate=self._telemetria_consolidate,
                 telemetria_layout=self._telemetria_layout,
                 telemetria_body=self._sess_telemetria,
+                telemetria_panel=self._sess_telemetria_panel,
             )
             self.content_holder.content = shell
         elif self.selected_id is not None:

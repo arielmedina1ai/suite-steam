@@ -105,6 +105,7 @@ def bind_catalog_view(
     on_telemetria_consolidate: Callable[[], None] | None = None,
     telemetria_layout: ft.Column | None = None,
     telemetria_body: ft.Container | None = None,
+    telemetria_panel: ft.Container | None = None,
 ) -> None:
     tab_row.controls = [
         _tab_chip("Publicar", selected=tab == "publish", on_click=lambda: on_tab("publish")),
@@ -120,6 +121,7 @@ def bind_catalog_view(
         and telemetria_layout is not None
         and telemetria_body is not None
     ):
+        painel = telemetria_panel if telemetria_panel is not None else ft.Container()
         bind_telemetria_form(
             telemetria,
             on_save=on_telemetria_save or (lambda: None),
@@ -127,12 +129,13 @@ def bind_catalog_view(
             on_reopen=on_reopen,
             on_consolidate=on_telemetria_consolidate,
             holder=telemetria_body,
+            panel=painel,
         )
+        telemetria_body.expand = True
+        painel.expand = True
         telemetria_layout.expand = True
         telemetria_layout.spacing = 12
-        cur = list(telemetria_layout.controls or [])
-        if len(cur) != 1 or cur[0] is not telemetria_body:
-            telemetria_layout.controls = [telemetria_body]
+        telemetria_layout.controls = [telemetria_body, painel]
         session_host.content = telemetria_layout
         return
     if (

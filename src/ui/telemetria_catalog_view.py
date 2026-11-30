@@ -1,4 +1,4 @@
-"""Aba Telemetria: link do arquivo e pasta, no formato das outras abas."""
+"""Aba Telemetria: campos em cima e o painel do consolidado embaixo."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -6,9 +6,64 @@ from collections.abc import Callable
 import flet as ft
 
 import config
-from services.telemetria import TelemetriaCatalogState
+from services.telemetria import TelemetriaCatalogState, resumir_telemetria
 from ui.progress_util import bar_value, label as progress_label
 from ui.publish_view import _remember_scroll, bind_form_section, notice_banner, option7_text
+
+
+def _contagem(nome: str, quantidade: int) -> ft.Row:
+    return ft.Row(
+        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+        controls=[
+            ft.Text(nome, size=13, color=config.COLOR_TEXT, expand=True),
+            ft.Text(str(quantidade), size=13, weight=ft.FontWeight.W_600, color=config.COLOR_ACCENT),
+        ],
+    )
+
+
+def _cartao(titulo: str, linhas: list[tuple[str, int]]) -> ft.Container:
+    corpo: list[ft.Control] = [
+        ft.Text(titulo, size=14, weight=ft.FontWeight.BOLD, color=config.COLOR_ACCENT),
+    ]
+    corpo.extend(_contagem(nome, quantidade) for nome, quantidade in linhas)
+    return ft.Container(
+        expand=True,
+        bgcolor=config.COLOR_SURFACE,
+        border_radius=12,
+        border=ft.Border.all(1, "#2C4036"),
+        padding=12,
+        content=ft.Column(spacing=8, scroll=ft.ScrollMode.AUTO, controls=corpo),
+    )
+
+
+def _painel_controles(form: TelemetriaCatalogState) -> list[ft.Control]:
+    eventos = list(form.events or [])
+    if not eventos:
+        return [
+            ft.Text(
+                "Ainda nao ha consolidado.",
+                size=14,
+                color=config.COLOR_TEXT,
+            )
+        ]
+    resumo = resumir_telemetria(eventos)
+    return [
+        ft.Text(
+            f"Total: {resumo['total']}",
+            size=13,
+            weight=ft.FontWeight.W_600,
+            color=config.COLOR_ACCENT,
+        ),
+        ft.Row(
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.START,
+            controls=[
+                _cartao("Por acao", resumo["por_acao"]),
+                _cartao("Por app", resumo["por_app"]),
+                _cartao("Por usuario", resumo["por_usuario"]),
+            ],
+        ),
+    ]
 
 
 def bind_telemetria_form(
@@ -19,6 +74,7 @@ def bind_telemetria_form(
     on_reopen: Callable[[], None],
     holder: ft.Container,
     on_consolidate: Callable[[], None] | None = None,
+    panel: ft.Container | None = None,
 ) -> None:
     done_text = form.notice if form.notice else ("" if form.busy else form.message)
     bind_form_section(
@@ -68,6 +124,7 @@ def bind_telemetria_form(
         ],
         on_scroll_offset=lambda value: _remember_scroll(form, "select_scroll", value),
         preserve_inner=form.hold_scroll,
+        expand=True,
         footer=[
             notice_banner(
                 done_text,
@@ -114,4 +171,11 @@ def bind_telemetria_form(
                 ],
             ),
         ],
+    )
+    quadro = panel if panel is not None else ft.Container()
+    bind_form_section(
+        quadro,
+        "Consolidado",
+        _painel_controles(form),
+        expand=True,
     )
