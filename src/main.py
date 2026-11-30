@@ -84,6 +84,12 @@ from services.feedback import (
     submit_app_feedback,
     sync_feedback,
 )
+from services.telemetria import (
+    TelemetriaCatalogState,
+    note_open_mark,
+    record_event,
+    send_pending,
+)
 from services.tips import (
     TIP_ROTATE_SECONDS,
     DicasFormState,
@@ -190,6 +196,11 @@ class SuiteApp:
         self._feedback_layout = ft.Column(expand=True, spacing=12)
         self._sess_feedback_sel = session_holder()
         self._sess_feedback_edit = session_holder()
+        self.telemetria_form = TelemetriaCatalogState()
+        self._telemetria_layout = ft.Column(expand=True, spacing=12)
+        self._sess_telemetria = session_holder()
+        self._telemetry_prefix = b""
+        self._telemetry_open_flushed = False
         self._tip_cycle: TipCycle | None = None
         self._tips_signature: tuple[tuple[str, str], ...] | None = None
         self._current_tip = None
@@ -253,6 +264,7 @@ class SuiteApp:
         # Antes das threads: abrir as 10:00 ou depois grava o dia e o loop
         # nao pode disparar o botao quando a carga inicial soltar o sync.
         self._record_auto_check_on_open(sao_paulo_now())
+        self._record_suite_open()
         self.page.run_thread(lambda: self._sync_catalog_worker(True))
         self.page.run_thread(self._auto_catalog_check_loop)
         self.page.run_thread(self._tip_loop)
@@ -373,8 +385,39 @@ class SuiteApp:
             pass
         self._recheck_running_on_focus()
 
+    def _record_suite_open(self) -> None:
+        """Grava abriu_suite. O envio das linhas antigas espera o catalogo."""
+        try:
+            self._telemetry_prefix = note_open_mark()
+            record_event(acao="abriu_suite", app="suite", versao=config.APP_VERSION)
+        except Exception:
+            pass
+
+    def _telemetry_folder_url(self) -> str:
+        info = getattr(self.catalog, "telemetria", None)
+        return str(getattr(info, "url", "") or "")
+
+    def _flush_telemetry_on_open(self) -> None:
+        if getattr(self, "_telemetry_open_flushed", False):
+            return
+        self._telemetry_open_flushed = True
+        try:
+            send_pending(
+                self._telemetry_folder_url(),
+                only_prefix=getattr(self, "_telemetry_prefix", b"") or b"",
+            )
+        except Exception:
+            pass
+
+    def _flush_telemetry(self) -> None:
+        try:
+            send_pending(self._telemetry_folder_url())
+        except Exception:
+            pass
+
     def _quit_app(self) -> None:
         self._exiting = True
+        self._flush_telemetry()
         if self._tray is not None:
             self._tray.stop()
         try:
@@ -481,6 +524,8 @@ class SuiteApp:
                     from_cache=False,
                 )
                 self._finish_catalog_sync(show_notice=False, automatic=automatic)
+                if initial:
+                    self._flush_telemetry_on_open()
                 return
             # Abertura sempre aplica o resultado. Fora dela, aplica se deu certo
             # ou se ainda nao ha apps; falha com catalogo carregado mantem o atual.
@@ -509,6 +554,8 @@ class SuiteApp:
                 show_notice = False
             self._reload_tips()
             self._finish_catalog_sync(show_notice=show_notice, automatic=automatic)
+            if initial:
+                self._flush_telemetry_on_open()
         except Exception:
             was_button = self.check_updates_busy
             self.check_updates_busy = False
@@ -518,6 +565,8 @@ class SuiteApp:
                 except Exception:
                     pass
             self._release_catalog_sync()
+            if initial:
+                self._flush_telemetry_on_open()
             raise
 
     def _finish_catalog_sync(self, *, show_notice: bool, automatic: bool) -> None:
@@ -916,6 +965,17 @@ class SuiteApp:
             _wait_launched(running)
         except Exception:
             return
+        try:
+            started = float(getattr(running, "started_at", 0) or 0)
+            duracao = max(0, int(round(time.monotonic() - started))) if started else 0
+            record_event(
+                acao="encerrou",
+                app=str(getattr(running, "app_id", "") or ""),
+                versao=str(getattr(running, "versao", "") or ""),
+                duracao_s=duracao,
+            )
+        except Exception:
+            pass
         if getattr(self, "_exiting", False):
             return
         app_id = str(getattr(running, "app_id", "") or "")
@@ -1034,6 +1094,9 @@ class SuiteApp:
         elif tab == "feedback":
             self.catalog_tab = "feedback"
             self._ensure_feedback_form()
+        elif tab == "telemetria":
+            self.catalog_tab = "telemetria"
+            self._ensure_telemetria_form()
         else:
             self.catalog_tab = "publish"
         self._render()
@@ -1107,12 +1170,14 @@ class SuiteApp:
         dicas = getattr(self, "dicas", None)
         links = getattr(self, "links_form", None)
         feedback = getattr(self, "feedback_form", None)
+        telemetria = getattr(self, "telemetria_form", None)
         return bool(
             getattr(self.publish_form, "busy", False)
             or getattr(self.structure, "busy", False)
             or (dicas is not None and getattr(dicas, "busy", False))
             or (links is not None and getattr(links, "busy", False))
             or (feedback is not None and getattr(feedback, "busy", False))
+            or (telemetria is not None and getattr(telemetria, "busy", False))
         )
 
     def _ensure_links_form(self) -> None:
@@ -1524,6 +1589,94 @@ class SuiteApp:
         self.feedback_form.hold_scroll = False
         self._render()
 
+    def _ensure_telemetria_form(self) -> None:
+        form = getattr(self, "telemetria_form", None)
+        if form is None or form.busy:
+            return
+        if not form.fingerprint:
+            self._fill_telemetria_from_catalog()
+
+    def _fill_telemetria_from_catalog(self) -> None:
+        form = self.telemetria_form
+        info = getattr(self.catalog, "telemetria", None)
+        form.url = str(getattr(info, "url", "") or "")
+        form.fingerprint = self.publish_form.fingerprint or fingerprint_cache_file()
+        form.busy = False
+        form.conflict = False
+        form.notice = ""
+        form.notice_ok = False
+        form.progress = None
+        form.hold_scroll = False
+        if not form.message:
+            form.message = ""
+
+    def _telemetria_field(self, key: str, value: str) -> None:
+        if key == "url":
+            self.telemetria_form.url = value or ""
+            self.telemetria_form.notice = ""
+            self.telemetria_form.notice_ok = False
+
+    def _telemetria_save(self) -> None:
+        if not self.can_publish or self._catalog_forms_busy():
+            return
+        self.telemetria_form.busy = True
+        self.telemetria_form.conflict = False
+        self.telemetria_form.hold_scroll = True
+        self.telemetria_form.notice = ""
+        self.telemetria_form.notice_ok = False
+        self.telemetria_form.message = "Salvando telemetria..."
+        self.telemetria_form.progress = -1.0
+        self._render()
+        self.page.run_thread(self._telemetria_save_worker)
+
+    def _on_telemetria_progress(self, pct: float, msg: str) -> None:
+        self.telemetria_form.hold_scroll = True
+        self.telemetria_form.progress = pct
+        self.telemetria_form.message = msg
+        if self._confirm_open:
+            return
+        try:
+            self._render()
+        except Exception:
+            pass
+
+    def _telemetria_save_worker(self) -> None:
+        from services.telemetria import save_telemetria_pointer
+
+        result = save_telemetria_pointer(
+            self.telemetria_form,
+            expected_fingerprint=self.telemetria_form.fingerprint or self.publish_form.fingerprint,
+            progress=self._on_telemetria_progress,
+        )
+        self.telemetria_form.busy = False
+        self.telemetria_form.progress = None
+        self.telemetria_form.hold_scroll = True
+        if result.conflict:
+            self.telemetria_form.conflict = True
+            self.telemetria_form.message = result.message
+            self._render()
+            self.telemetria_form.hold_scroll = False
+            return
+        if not result.ok:
+            self.telemetria_form.message = result.message
+            self._render()
+            self.telemetria_form.hold_scroll = False
+            return
+        if result.catalog is not None:
+            self.catalog = result.catalog
+            self._apply_gerencia_filter()
+            self.telemetria_form.url = self.catalog.telemetria.url
+        fp = result.fingerprint or fingerprint_cache_file()
+        self.telemetria_form.fingerprint = fp
+        self.publish_form.fingerprint = fp
+        self.structure = structure_from_catalog(self.catalog, fp)
+        self.telemetria_form.notice = "Telemetria salva."
+        self.telemetria_form.notice_ok = True
+        self.telemetria_form.message = ""
+        self.telemetria_form.conflict = False
+        self.telemetria_form.hold_scroll = False
+        self._render()
+
     def _select_setor(self, setor_id: str) -> None:
         self._leave_app_screen()
         self.selected_setor = setor_id
@@ -1866,12 +2019,14 @@ class SuiteApp:
         dicas = getattr(self, "dicas", None)
         links = getattr(self, "links_form", None)
         feedback = getattr(self, "feedback_form", None)
+        telemetria = getattr(self, "telemetria_form", None)
         if (
             self.publish_form.busy
             or self.structure.busy
             or (dicas is not None and dicas.busy)
             or (links is not None and links.busy)
             or (feedback is not None and feedback.busy)
+            or (telemetria is not None and telemetria.busy)
         ):
             return
         self.publish_form.busy = True
@@ -1887,6 +2042,9 @@ class SuiteApp:
         if feedback is not None:
             feedback.busy = True
             feedback.message = "Relendo catalogo remoto..."
+        if telemetria is not None:
+            telemetria.busy = True
+            telemetria.message = "Relendo catalogo remoto..."
         self._render()
         self.page.run_thread(self._publish_reopen_worker)
 
@@ -1919,6 +2077,11 @@ class SuiteApp:
                 self.feedback_form.message = "Catalogo recarregado."
                 if getattr(self, "catalog_tab", "") == "feedback":
                     self._feedback_load_remote()
+            if getattr(self, "telemetria_form", None) is not None:
+                self.telemetria_form.fingerprint = ""
+                self.telemetria_form.message = ""
+                self._fill_telemetria_from_catalog()
+                self.telemetria_form.message = "Catalogo recarregado."
             self._reload_tips()
         else:
             self.publish_form.conflict = True
@@ -1938,6 +2101,10 @@ class SuiteApp:
                 self.feedback_form.busy = False
                 self.feedback_form.conflict = True
                 self.feedback_form.message = result.message or "Falha ao reler o catalogo."
+            if getattr(self, "telemetria_form", None) is not None:
+                self.telemetria_form.busy = False
+                self.telemetria_form.conflict = True
+                self.telemetria_form.message = result.message or "Falha ao reler o catalogo."
         self._render()
 
     def _on_publish_progress(self, pct: float, msg: str) -> None:
@@ -2919,12 +3086,21 @@ class SuiteApp:
             if not self._open_still_pending(app):
                 return
             try:
-                launched_proc = launch_file(state.local_path, app_id=app.id, app_name=app.nome)
+                launched_proc = launch_file(
+                    state.local_path,
+                    app_id=app.id,
+                    app_name=app.nome,
+                    versao=app.versao,
+                )
             except RunError as exc:
                 self.run_error = str(exc)
                 return
             self.run_error = ""
             launched = True
+            try:
+                record_event(acao="executou", app=app.id, versao=app.versao)
+            except Exception:
+                pass
             self._remember_launched(launched_proc)
             self._refresh_running(force=True)
         finally:
@@ -2986,6 +3162,10 @@ class SuiteApp:
     def _uninstall_worker(self, app: AppInfo) -> None:
         try:
             self.storage.uninstall(app.id)
+            try:
+                record_event(acao="desinstalou", app=app.id, versao=app.versao)
+            except Exception:
+                pass
             msg = "Desinstalação concluída."
         except Exception as exc:
             msg = f"Erro ao desinstalar: {exc}"
@@ -3043,7 +3223,10 @@ class SuiteApp:
                 self._render()
                 try:
                     launched_proc = launch_file(
-                        new_state.local_path, app_id=app.id, app_name=app.nome
+                        new_state.local_path,
+                        app_id=app.id,
+                        app_name=app.nome,
+                        versao=app.versao,
                     )
                     self._remember_launched(launched_proc)
                     time.sleep(0.4)
@@ -3118,6 +3301,15 @@ class SuiteApp:
             self.update_done = True
             self.update_busy = False
             self._exiting = True
+            try:
+                record_event(
+                    acao="atualizou",
+                    app="suite",
+                    versao=str(suite.versao or ""),
+                )
+                self._flush_telemetry()
+            except Exception:
+                pass
             if self._tray is not None:
                 self._tray.stop()
             # Saida normal: o bootloader pode limpar o _MEI. O .cmd so inicia
@@ -3322,6 +3514,11 @@ class SuiteApp:
                 feedback_layout=self._feedback_layout,
                 feedback_select=self._sess_feedback_sel,
                 feedback_edit=self._sess_feedback_edit,
+                telemetria=self.telemetria_form,
+                on_telemetria_save=self._telemetria_save,
+                on_telemetria_field=self._telemetria_field,
+                telemetria_layout=self._telemetria_layout,
+                telemetria_body=self._sess_telemetria,
             )
             self.content_holder.content = shell
         elif self.selected_id is not None:

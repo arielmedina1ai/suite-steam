@@ -1,0 +1,381 @@
+"""Arquivo local, usuario, nome remoto, lote e a ordem da aba Telemetria."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+import flet as ft
+
+import config
+from models import CatalogData, parse_catalog_dict
+from services.catalog_publish import PublishFormState, StructureFormState
+from services.telemetria import (
+    TelemetriaCatalogState,
+    build_event,
+    filename_usuario,
+    leading_valid_blob,
+    note_open_mark,
+    read_events,
+    record_event,
+    remote_filename,
+    send_pending,
+    telemetry_path,
+    telemetry_usuario,
+    upload_new_file,
+)
+from services.sharepoint_manager import SharePointResult
+from ui.catalog_view import bind_catalog_view
+
+UNIQUE = (
+    "https://empresa.sharepoint.com/teams/seu-time/_layouts/15/download.aspx"
+    "?UniqueId=11111111-1111-1111-1111-111111111111"
+)
+PASTA = (
+    "https://empresa.sharepoint.com/sites/seu-site/Documentos/Forms/AllItems.aspx"
+    "?id=%2Fsites%2Fseu-site%2FDocumentos%2Ftelemetria"
+)
+
+
+def _walk(control):
+    yield control
+    content = getattr(control, "content", None)
+    if content is not None and not isinstance(content, str):
+        yield from _walk(content)
+    controls = getattr(control, "controls", None)
+    if isinstance(controls, (list, tuple)):
+        for child in controls:
+            yield from _walk(child)
+
+
+def _texts(control) -> list[str]:
+    found = []
+    for node in _walk(control):
+        value = getattr(node, "value", None)
+        if isinstance(value, str) and value:
+            found.append(value)
+        content = getattr(node, "content", None)
+        if isinstance(content, str) and content:
+            found.append(content)
+    return found
+
+
+class UsuarioTests(unittest.TestCase):
+    def test_recorte_tira_dominio_email_e_caminho(self) -> None:
+        self.assertEqual(telemetry_usuario(r"EMPRESA\maria"), "maria")
+        self.assertEqual(telemetry_usuario("EMPRESA/maria"), "maria")
+        self.assertEqual(telemetry_usuario("maria@empresa.com"), "maria")
+        self.assertEqual(telemetry_usuario(r"EMPRESA\maria@empresa.com"), "maria")
+        self.assertEqual(telemetry_usuario(r"C:\Users\maria"), "maria")
+        self.assertNotIn("\\", telemetry_usuario(r"EMPRESA\maria"))
+        self.assertNotIn("@", telemetry_usuario("maria@empresa.com"))
+        self.assertNotIn(":", telemetry_usuario(r"C:\Users\maria"))
+
+    def test_nome_remoto_nao_leva_a_empresa(self) -> None:
+        when = datetime(2026, 11, 30, 13, 5, 20, tzinfo=timezone.utc)
+        name = remote_filename(r"EMPRESA\maria", when)
+        self.assertEqual(name, "telemetria-maria-20261130T100520.jsonl")
+        self.assertNotIn("EMPRESA", name)
+        self.assertNotIn("empresa", name)
+        self.assertEqual(filename_usuario("maria@empresa.com"), "maria")
+
+
+class ArquivoLocalTests(unittest.TestCase):
+    def test_caminho_e_o_data_dir(self) -> None:
+        self.assertEqual(config.TELEMETRIA_FILE, config.USER_DATA_DIR / "telemetria.jsonl")
+        self.assertEqual(telemetry_path().name, "telemetria.jsonl")
+
+    def test_linha_interrompida_nao_estraga_as_anteriores(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telemetria.jsonl"
+            primeiro = record_event(
+                acao="abriu_suite",
+                app="outro",
+                versao="1.0.0",
+                usuario=r"EMPRESA\maria",
+                now=datetime(2026, 11, 30, 10, 0, 0),
+                path=path,
+            )
+            record_event(
+                acao="executou",
+                app="relatorio",
+                versao="1.2.0",
+                usuario="maria",
+                now=datetime(2026, 11, 30, 10, 1, 0),
+                path=path,
+            )
+            with path.open("ab") as fh:
+                fh.write(b'{"usuario":"que')
+            self.assertEqual(
+                [item["acao"] for item in read_events(path)],
+                ["abriu_suite", "executou"],
+            )
+            record_event(
+                acao="baixou",
+                app="relatorio",
+                versao="1.2.0",
+                usuario="maria",
+                now=datetime(2026, 11, 30, 10, 2, 0),
+                path=path,
+            )
+            eventos = read_events(path)
+            self.assertEqual([item["acao"] for item in eventos], ["abriu_suite", "executou", "baixou"])
+            bruto = path.read_bytes()
+            self.assertNotIn(b"que", bruto)
+            self.assertEqual(primeiro["usuario"], "maria")
+            self.assertEqual(primeiro["app"], "suite")
+            self.assertEqual(primeiro["quando"], "2026-11-30 10:00:00")
+            self.assertNotIn("duracao_s", primeiro)
+            for line in bruto.splitlines():
+                json.loads(line.decode("utf-8"))
+
+    def test_encerrou_grava_duracao(self) -> None:
+        item = build_event(
+            acao="encerrou",
+            app="relatorio",
+            versao="1.2.0",
+            duracao_s=12,
+            usuario=r"EMPRESA\maria",
+            now=datetime(2026, 11, 30, 10, 5, 0),
+        )
+        self.assertEqual(item["duracao_s"], 12)
+        self.assertEqual(
+            list(item),
+            ["usuario", "quando", "acao", "app", "versao", "duracao_s"],
+        )
+
+
+class LoteTests(unittest.TestCase):
+    def _duas(self, path: Path) -> None:
+        record_event(
+            acao="abriu_suite",
+            app="suite",
+            versao="1.0.0",
+            usuario="maria",
+            now=datetime(2026, 11, 30, 10, 0, 0),
+            path=path,
+        )
+        record_event(
+            acao="executou",
+            app="relatorio",
+            versao="1.2.0",
+            usuario="maria",
+            now=datetime(2026, 11, 30, 10, 1, 0),
+            path=path,
+        )
+
+    def test_sucesso_apaga_so_o_lote(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telemetria.jsonl"
+            self._duas(path)
+            enviados: list[tuple[str, bytes]] = []
+
+            def upload(local: Path, name: str) -> bool:
+                enviados.append((name, local.read_bytes()))
+                record_event(
+                    acao="baixou",
+                    app="relatorio",
+                    versao="1.2.0",
+                    usuario="maria",
+                    now=datetime(2026, 11, 30, 10, 2, 0),
+                    path=path,
+                )
+                return True
+
+            status = send_pending(
+                PASTA,
+                path=path,
+                upload=upload,
+                usuario=r"EMPRESA\maria",
+                now=datetime(2026, 11, 30, 13, 5, 20, tzinfo=timezone.utc),
+            )
+            self.assertEqual(status, "sent")
+            self.assertEqual(enviados[0][0], "telemetria-maria-20261130T100520.jsonl")
+            self.assertEqual(
+                [json.loads(line)["acao"] for line in enviados[0][1].splitlines()],
+                ["abriu_suite", "executou"],
+            )
+            self.assertEqual([item["acao"] for item in read_events(path)], ["baixou"])
+
+    def test_falha_conserva_as_linhas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telemetria.jsonl"
+            self._duas(path)
+            antes = path.read_bytes()
+
+            def upload(_local: Path, _name: str) -> bool:
+                return False
+
+            status = send_pending(PASTA, path=path, upload=upload, usuario="maria")
+            self.assertEqual(status, "kept")
+            self.assertEqual(path.read_bytes(), antes)
+
+            def quebra(_local: Path, _name: str) -> bool:
+                raise OSError("rede")
+
+            status = send_pending(PASTA, path=path, upload=quebra, usuario="maria")
+            self.assertEqual(status, "kept")
+            self.assertEqual(path.read_bytes(), antes)
+
+    def test_sem_ponteiro_nao_envia(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telemetria.jsonl"
+            self._duas(path)
+            antes = path.read_bytes()
+            chamadas = []
+
+            def upload(local: Path, name: str) -> bool:
+                chamadas.append(name)
+                return True
+
+            status = send_pending("", path=path, upload=upload, usuario="maria")
+            self.assertEqual(status, "local")
+            self.assertEqual(chamadas, [])
+            self.assertEqual(path.read_bytes(), antes)
+
+    def test_abertura_envia_so_o_prefixo_anterior(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telemetria.jsonl"
+            self._duas(path)
+            prefixo = note_open_mark(path)
+            record_event(
+                acao="abriu_suite",
+                app="suite",
+                versao="1.0.0",
+                usuario="maria",
+                now=datetime(2026, 11, 30, 11, 0, 0),
+                path=path,
+            )
+            blob, _events = leading_valid_blob(prefixo)
+            self.assertIn(b"executou", blob)
+
+            def upload(local: Path, _name: str) -> bool:
+                self.assertNotIn(b'"quando":"2026-11-30 11:00:00"', local.read_bytes())
+                return True
+
+            status = send_pending(PASTA, path=path, upload=upload, usuario="maria", only_prefix=prefixo)
+            self.assertEqual(status, "sent")
+            self.assertEqual([item["quando"] for item in read_events(path)], ["2026-11-30 11:00:00"])
+
+
+class UploadPastaTests(unittest.TestCase):
+    def test_unique_id_envia_arquivo_novo_na_pasta(self) -> None:
+        class Sessao:
+            def __init__(self) -> None:
+                self.calls = []
+
+            def upload_new_in_folder(self, arquivo, *, site_url, unique_id, nome_arquivo):
+                self.calls.append((site_url, unique_id, nome_arquivo, arquivo.name))
+                return SharePointResult(ok=True, path=arquivo)
+
+        sessao = Sessao()
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "lote.jsonl"
+            local.write_text('{"acao":"abriu_suite"}\n', encoding="utf-8")
+            with (
+                patch("services.sharepoint_manager.enviar_por_unique_id") as overwrite,
+                patch("services.sharepoint_manager.enviar_para_sharepoint") as pasta,
+            ):
+                ok = upload_new_file(sessao, local, UNIQUE, "telemetria-maria-20261130T100520.jsonl")
+        self.assertTrue(ok)
+        overwrite.assert_not_called()
+        pasta.assert_not_called()
+        self.assertEqual(sessao.calls[0][2], "telemetria-maria-20261130T100520.jsonl")
+        self.assertIn("11111111-1111-1111-1111-111111111111", sessao.calls[0][1])
+
+    def test_link_de_pasta_usa_o_upload_que_ja_existe(self) -> None:
+        class Sessao:
+            def upload_new_in_folder(self, *args, **kwargs):
+                raise AssertionError("UniqueId de arquivo nao entra aqui")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "lote.jsonl"
+            local.write_bytes(b"{}\n")
+            with patch(
+                "services.sharepoint_manager.enviar_para_sharepoint",
+                return_value=SharePointResult(ok=True, path=local),
+            ) as pasta:
+                ok = upload_new_file(Sessao(), local, PASTA, "telemetria-maria-20261130T100520.jsonl")
+        self.assertTrue(ok)
+        self.assertEqual(
+            pasta.call_args.kwargs["nome_arquivo"],
+            "telemetria-maria-20261130T100520.jsonl",
+        )
+
+
+class AbaTests(unittest.TestCase):
+    def test_telemetria_fica_depois_de_feedback(self) -> None:
+        row = ft.Row()
+        host = ft.Container()
+        layout = ft.Column()
+        holder = ft.Container()
+
+        def noop(*_args, **_kwargs):
+            return None
+
+        bind_catalog_view(
+            CatalogData(),
+            PublishFormState(),
+            StructureFormState(),
+            "telemetria",
+            on_tab=noop,
+            on_select_app=noop,
+            on_save=noop,
+            on_cancel=noop,
+            on_pick=noop,
+            on_field=noop,
+            on_reopen=noop,
+            on_structure_select=noop,
+            on_structure_field=noop,
+            on_structure_toggle_app=noop,
+            on_structure_new=noop,
+            on_structure_new_subsetor=noop,
+            on_structure_delete=noop,
+            on_structure_save=noop,
+            on_structure_reopen=noop,
+            tab_row=row,
+            session_host=host,
+            publish_layout=ft.Column(),
+            estrutura_layout=ft.Row(),
+            publish_select=ft.Container(),
+            publish_edit=ft.Container(),
+            structure_select=ft.Container(),
+            structure_edit=ft.Container(),
+            telemetria=TelemetriaCatalogState(
+                url="https://empresa.sharepoint.com/pasta"
+            ),
+            telemetria_layout=layout,
+            telemetria_body=holder,
+        )
+        nomes = _texts(row)
+        self.assertEqual(
+            nomes,
+            ["Publicar", "Estrutura", "Links", "Dicas", "Feedback", "Telemetria"],
+        )
+        self.assertEqual(nomes.index("Telemetria"), nomes.index("Feedback") + 1)
+        self.assertIs(host.content, layout)
+        tela = "\n".join(_texts(host))
+        self.assertIn("O registro esta ativo neste computador.", tela)
+        self.assertIn("Ninguem preenche formulario.", tela)
+        self.assertNotIn("Escreva", tela)
+
+    def test_catalogo_antigo_sem_ponteiro_continua_valendo(self) -> None:
+        catalog = parse_catalog_dict({"apps": [{"id": "a", "nome": "Relatorio"}]})
+        self.assertFalse(catalog.telemetria.configured)
+        filtrado = catalog.filter_for_gerencia("")
+        self.assertFalse(filtrado.telemetria.configured)
+        exemplo = parse_catalog_dict(
+            json.loads((ROOT / "catalog.example.json").read_text(encoding="utf-8"))
+        )
+        self.assertIn("UniqueId=", exemplo.telemetria.url)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -206,6 +206,50 @@ function Invoke-UploadFolder($cmd) {
     return "$caminhoAtual/$nomeArquivo"
 }
 
+function Get-FolderByUniqueId([Guid]$uniqueGuid) {
+    $serverRelativeUrl = $null
+    try {
+        $ctx = Get-PnPContext
+        $folder = $ctx.Web.GetFolderById($uniqueGuid)
+        $ctx.Load($folder)
+        $ctx.ExecuteQuery()
+        $serverRelativeUrl = [string]$folder.ServerRelativeUrl
+    } catch { }
+    if (-not $serverRelativeUrl) {
+        try {
+            $url = "_api/web/GetFolderById('{0}')?`$select=ServerRelativeUrl,Exists" -f $uniqueGuid
+            $meta = Invoke-PnPSPRestMethod -Url $url
+            if ($meta.ServerRelativeUrl) {
+                $serverRelativeUrl = [string]$meta.ServerRelativeUrl
+            } elseif ($meta.d -and $meta.d.ServerRelativeUrl) {
+                $serverRelativeUrl = [string]$meta.d.ServerRelativeUrl
+            }
+        } catch { }
+    }
+    return $serverRelativeUrl
+}
+
+function Invoke-UploadNewInFolder($cmd) {
+    $arquivoLocal = [string]$cmd.arquivo_local
+    $nomeArquivo  = [string]$cmd.nome_arquivo
+    if (-not (Test-Path -Path $arquivoLocal)) {
+        throw "Arquivo local nao encontrado: $arquivoLocal"
+    }
+    if (-not $nomeArquivo -or $nomeArquivo.Trim() -eq "") {
+        throw "Nome do arquivo ausente."
+    }
+    $uniqueGuid = ConvertTo-GuidSafe ([string]$cmd.unique_id)
+    $serverRelativeUrl = Get-FolderByUniqueId $uniqueGuid
+    if (-not $serverRelativeUrl) { throw "Pasta UniqueId sem ServerRelativeUrl" }
+    $pasta = $serverRelativeUrl
+    $sitePath = ([Uri]$script:currentSite).AbsolutePath.TrimEnd("/")
+    if ($sitePath -and $pasta.StartsWith($sitePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $pasta = $pasta.Substring($sitePath.Length).TrimStart("/")
+    }
+    Add-PnPFile -Path $arquivoLocal -Folder $pasta -NewFileName $nomeArquivo | Out-Null
+    return "$pasta/$nomeArquivo"
+}
+
 function Invoke-UploadId($cmd) {
     $arquivoLocal = [string]$cmd.arquivo_local
     if (-not (Test-Path -Path $arquivoLocal)) {
@@ -455,6 +499,10 @@ while ($true) {
             }
             "upload_id" {
                 $p = Invoke-UploadId $cmd
+                Write-Ack @{ ok = $true; path = $p }
+            }
+            "upload_new_in_folder" {
+                $p = Invoke-UploadNewInFolder $cmd
                 Write-Ack @{ ok = $true; path = $p }
             }
             "delete_path" {

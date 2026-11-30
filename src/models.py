@@ -137,6 +137,26 @@ class FeedbackInfo:
 
 
 @dataclass
+class TelemetriaInfo:
+    """Bloco opcional catalog.json > telemetria. A url e a pasta do SharePoint.
+
+    Sem url, a Suite so grava o jsonl local.
+    """
+
+    url: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "TelemetriaInfo":
+        if not isinstance(data, dict):
+            return cls()
+        return cls(url=str(data.get("url", "")).strip())
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.url)
+
+
+@dataclass
 class LinkItem:
     titulo: str
     descricao: str
@@ -304,6 +324,7 @@ class CatalogData:
     dicas: DicasInfo = field(default_factory=DicasInfo)
     links: LinksInfo = field(default_factory=LinksInfo)
     feedback: FeedbackInfo = field(default_factory=FeedbackInfo)
+    telemetria: TelemetriaInfo = field(default_factory=TelemetriaInfo)
 
     def gerencia_by_id(self, gerencia_id: str) -> GerenciaInfo | None:
         alvo = (gerencia_id or "").strip()
@@ -331,6 +352,7 @@ class CatalogData:
                 dicas=self.dicas,
                 links=self.links,
                 feedback=self.feedback,
+                telemetria=self.telemetria,
             )
         g = self.gerencia_by_id(gerencia_id)
         if g is None:
@@ -346,6 +368,7 @@ class CatalogData:
                     dicas=self.dicas,
                     links=self.links,
                     feedback=self.feedback,
+                    telemetria=self.telemetria,
                 )
             return CatalogData(
                 apps=list(self.apps),
@@ -356,6 +379,7 @@ class CatalogData:
                 dicas=self.dicas,
                 links=self.links,
                 feedback=self.feedback,
+                telemetria=self.telemetria,
             )
         allowed = set(g.apps)
         apps = [a for a in self.apps if a.id in allowed]
@@ -368,6 +392,7 @@ class CatalogData:
             dicas=self.dicas,
             links=self.links,
             feedback=self.feedback,
+            telemetria=self.telemetria,
         )
 
 
@@ -466,6 +491,10 @@ def parse_catalog_dict(data: dict[str, Any] | list[Any]) -> CatalogData:
     links = LinksInfo.from_dict(links_raw if isinstance(links_raw, dict) else None)
     feedback_raw = data.get("feedback")
     feedback = FeedbackInfo.from_dict(feedback_raw if isinstance(feedback_raw, dict) else None)
+    telemetria_raw = data.get("telemetria")
+    telemetria = TelemetriaInfo.from_dict(
+        telemetria_raw if isinstance(telemetria_raw, dict) else None
+    )
 
     return CatalogData(
         apps=apps,
@@ -476,6 +505,7 @@ def parse_catalog_dict(data: dict[str, Any] | list[Any]) -> CatalogData:
         dicas=dicas,
         links=links,
         feedback=feedback,
+        telemetria=telemetria,
     )
 
 

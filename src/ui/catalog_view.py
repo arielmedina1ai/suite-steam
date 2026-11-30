@@ -1,4 +1,4 @@
-"""Tela Catálogo: abas Publicar, Estrutura, Links, Dicas e Feedback."""
+"""Tela Catalogo: abas Publicar, Estrutura, Links, Dicas, Feedback e Telemetria."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -10,9 +10,11 @@ from models import CatalogData
 from services.catalog_publish import PublishFormState, StructureFormState
 from services.links import LinksFormState
 from services.feedback import FeedbackCatalogState
+from services.telemetria import TelemetriaCatalogState
 from services.tips import DicasFormState
 from ui.dicas_view import bind_dicas_form
 from ui.feedback_catalog_view import bind_feedback_form, feedback_top_row
+from ui.telemetria_catalog_view import bind_telemetria_form
 from ui.links_form_view import bind_links_form
 from ui.publish_view import bind_publish_form
 from ui.structure_view import bind_structure_form
@@ -97,6 +99,11 @@ def bind_catalog_view(
     feedback_layout: ft.Column | None = None,
     feedback_select: ft.Container | None = None,
     feedback_edit: ft.Container | None = None,
+    telemetria: TelemetriaCatalogState | None = None,
+    on_telemetria_save: Callable[[], None] | None = None,
+    on_telemetria_field: Callable[[str, str], None] | None = None,
+    telemetria_layout: ft.Column | None = None,
+    telemetria_body: ft.Container | None = None,
 ) -> None:
     tab_row.controls = [
         _tab_chip("Publicar", selected=tab == "publish", on_click=lambda: on_tab("publish")),
@@ -104,7 +111,28 @@ def bind_catalog_view(
         _tab_chip("Links", selected=tab == "links", on_click=lambda: on_tab("links")),
         _tab_chip("Dicas", selected=tab == "dicas", on_click=lambda: on_tab("dicas")),
         _tab_chip("Feedback", selected=tab == "feedback", on_click=lambda: on_tab("feedback")),
+        _tab_chip("Telemetria", selected=tab == "telemetria", on_click=lambda: on_tab("telemetria")),
     ]
+    if (
+        tab == "telemetria"
+        and telemetria is not None
+        and telemetria_layout is not None
+        and telemetria_body is not None
+    ):
+        bind_telemetria_form(
+            telemetria,
+            on_save=on_telemetria_save or (lambda: None),
+            on_field=on_telemetria_field or (lambda _key, _value: None),
+            on_reopen=on_reopen,
+            holder=telemetria_body,
+        )
+        telemetria_layout.expand = True
+        telemetria_layout.spacing = 12
+        cur = list(telemetria_layout.controls or [])
+        if len(cur) != 1 or cur[0] is not telemetria_body:
+            telemetria_layout.controls = [telemetria_body]
+        session_host.content = telemetria_layout
+        return
     if (
         tab == "feedback"
         and feedback is not None

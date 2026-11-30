@@ -528,6 +528,32 @@ class PnPWebLoginSession:
             return SharePointResult(ok=True, path=arquivo, message="Upload concluido.")
         return SharePointResult(ok=False, message=str(ack.get("error") or "Falha no upload."))
 
+    def upload_new_in_folder(
+        self,
+        arquivo: Path,
+        *,
+        site_url: str,
+        unique_id: str,
+        nome_arquivo: str,
+    ) -> SharePointResult:
+        """Envia um arquivo novo para a pasta do UniqueId. Nao baixa nem regrava."""
+        if not arquivo.is_file():
+            return SharePointResult(ok=False, message=f"Arquivo local nao encontrado: {arquivo}")
+        if not site_url or not unique_id or not nome_arquivo:
+            return SharePointResult(ok=False, message="Pasta, UniqueId ou nome ausente.")
+        ack = self._send(
+            {
+                "op": "upload_new_in_folder",
+                "site_url": site_url or self.site_url,
+                "arquivo_local": str(arquivo.resolve()),
+                "unique_id": unique_id,
+                "nome_arquivo": nome_arquivo,
+            }
+        )
+        if ack.get("ok"):
+            return SharePointResult(ok=True, path=arquivo, message="Upload concluido.")
+        return SharePointResult(ok=False, message=str(ack.get("error") or "Falha no upload."))
+
     def delete_remote(self, file_url: str) -> SharePointResult:
         raw = (file_url or "").strip()
         if not raw.lower().startswith(("http://", "https://")):

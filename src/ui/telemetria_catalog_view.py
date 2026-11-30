@@ -1,0 +1,94 @@
+"""Aba Telemetria: o registro ja esta ativo. Quem publica informa a pasta."""
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import flet as ft
+
+import config
+from services.telemetria import TelemetriaCatalogState
+from ui.progress_util import bar_value, label as progress_label
+from ui.publish_view import _remember_scroll, bind_form_section, notice_banner, option7_text
+
+
+def bind_telemetria_form(
+    form: TelemetriaCatalogState,
+    *,
+    on_save: Callable[[], None],
+    on_field: Callable[[str, str], None],
+    on_reopen: Callable[[], None],
+    holder: ft.Container,
+) -> None:
+    done_text = form.notice if form.notice else ("" if form.busy else form.message)
+    bind_form_section(
+        holder,
+        "Registro",
+        [
+            ft.Text(
+                "O registro esta ativo neste computador.",
+                size=14,
+                weight=ft.FontWeight.W_600,
+                color=config.COLOR_TEXT,
+            ),
+            ft.Text(
+                "Ninguem preenche formulario. A Suite grava abertura, execucao, "
+                "saida, download, atualizacao e desinstalacao.",
+                size=12,
+                color="#8AA797",
+            ),
+            option7_text(
+                "Pasta destino",
+                form.url,
+                changed=False,
+                on_commit=lambda value: on_field("url", value),
+                is_changed=lambda: False,
+                multiline=True,
+                min_lines=2,
+                max_lines=4,
+            ),
+            ft.Text(
+                "Cole o link da pasta no SharePoint. UniqueId ou o link de pasta. "
+                "Sem pasta, o registro fica so neste computador.",
+                size=12,
+                color="#8AA797",
+            ),
+        ],
+        on_scroll_offset=lambda value: _remember_scroll(form, "select_scroll", value),
+        preserve_inner=form.hold_scroll,
+        footer=[
+            notice_banner(
+                done_text,
+                success=form.notice_ok,
+                conflict=form.conflict,
+                busy=form.busy,
+            ),
+            ft.ProgressBar(
+                value=bar_value(form.progress),
+                visible=form.busy,
+                color=config.COLOR_ACCENT,
+                bgcolor="#0A0F0C",
+            ),
+            ft.Text(
+                progress_label(form.progress, form.message) if form.busy else "",
+                size=13,
+                color="#B9CEC3",
+                visible=form.busy,
+            ),
+            ft.Row(
+                spacing=12,
+                controls=[
+                    ft.FilledButton(
+                        content="Salvar",
+                        icon=ft.Icons.SAVE,
+                        disabled=form.busy,
+                        on_click=lambda e: on_save(),
+                    ),
+                    ft.TextButton(
+                        content="Reabrir catalogo",
+                        visible=form.conflict,
+                        on_click=lambda e: on_reopen(),
+                    ),
+                ],
+            ),
+        ],
+    )

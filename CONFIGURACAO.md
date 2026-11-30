@@ -10,7 +10,7 @@ abertura do programa.
 | Publico (versionado) | Local / SharePoint | Para que serve |
 | -------------------- | ------------------ | -------------- |
 | `settings.example.json` | `settings.json` | Nome/empresa/exe/pasta de dados, textos da home, cores, URL do catalog.json |
-| `catalog.example.json` | `catalog.json` no SharePoint | Suite update, gerencias, setores, apps, ponteiros `dicas`, `links` e `feedback` |
+| `catalog.example.json` | `catalog.json` no SharePoint | Suite update, gerencias, setores, apps, ponteiros `dicas`, `links`, `feedback` e `telemetria` |
 | `tips.example.json` | `tips.json` no SharePoint | Corpo das dicas (`titulo` e `texto`). Nao e o bloco do catalogo |
 | `links.example.json` | `links.json` no SharePoint | Corpo dos links (grupos com `titulo`, `descricao` e `url`). Nao e o bloco do catalogo |
 | `feedback.example.json` | `feedback.json` no SharePoint | Lista de envios. Nao e o bloco do catalogo |
@@ -102,6 +102,9 @@ Estrutura completa (veja `catalog.example.json`):
     "versao": "1",
     "introducao": "Pode falar do uso no dia a dia, agradecer, sugerir uma melhoria ou apontar um bug.",
     "confirmacao": "Feedback enviado."
+  },
+  "telemetria": {
+    "url": "https://empresa.sharepoint.com/teams/seu-time/_layouts/15/download.aspx?UniqueId=..."
   },
   "gerencia_geral": "Geral",
   "gerencias": [
@@ -382,6 +385,28 @@ com a url como foi colada (um `download.aspx?UniqueId=` nao e reescrito).
 `feedback.versao` sobe 1 so se esse envio do catalogo der certo. A lista
 no `feedback.json` nao e regravada.
 
+### Telemetria (opcional)
+
+O bloco `telemetria` aponta para uma pasta no SharePoint, nao para um arquivo
+unico. `url` pode ser `download.aspx?UniqueId=` da pasta ou o link de pasta
+que o upload ja aceita. Sem `url`, a Suite so grava na maquina.
+
+O arquivo local e `%LOCALAPPDATA%/<app.data_dir>/telemetria.jsonl` (uma linha
+JSON por evento: `usuario`, `quando`, `acao`, `app`, `versao`; `duracao_s` so
+em `encerrou`). `usuario` e so a parte depois da barra. `quando` usa o mesmo
+formato do feedback, em America/Sao_Paulo.
+
+A Suite grava `abriu_suite` (app `suite`), `executou`, `encerrou`, `baixou`,
+`atualizou` e `desinstalou`. Ao fechar, e na abertura seguinte se ainda houver
+linha, sobe um arquivo novo `telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl`
+para essa pasta, com a sessao PnP WebLogin. Nao baixa nem regrava um arquivo
+compartilhado. Se o envio falha, as linhas ficam para a proxima vez.
+
+A aba **Telemetria** fica logo depois de **Feedback**, com o mesmo acesso de
+`publish.users`. Nao ha formulario para a pessoa preencher. A aba mostra que
+o registro esta ativo e deixa quem publica informar a pasta. **Salvar** grava
+a url no `catalog.json` como foi colada.
+
 ### Gerencias
 
 Cada gerencia lista os `id`s dos apps que ela exibe. O mesmo app pode entrar em
@@ -542,7 +567,7 @@ notificacao (Abrir / Sair). Minimizar deixa a janela na barra de tarefas. **Inic
 - **Tutorial** (contornado, so com o app instalado e se houver markdown ou video)
 - **Atualizar versao** (quando `versao` do catalogo difere da instalada; se **esse**
   processo estiver aberto, o hub encerra, instala e reabre)
-- **Catalogo** (so se o login Windows estiver em `publish.users`): abas Publicar (criar/editar apps), Estrutura (gerencias, setores, sub-setores), Links (links.json), Dicas (tips.json) e Feedback (ponteiro e leitura do feedback.json); envio para `publish.folder_url`
+- **Catalogo** (so se o login Windows estiver em `publish.users`): abas Publicar (criar/editar apps), Estrutura (gerencias, setores, sub-setores), Links (links.json), Dicas (tips.json), Feedback (ponteiro e leitura do feedback.json) e Telemetria (registro ativo e pasta do SharePoint); envio para `publish.folder_url`
 - Barra de progresso com percentual durante download/update (indeterminado no WebLogin)
 - **Enviar para SharePoint** (se houver `upload_url`)
 - **Desinstalar**
@@ -567,7 +592,7 @@ O **desenvolvedor** edita `settings.json` e gera o pack. O arquivo e embutido no
 | `{exe_name}.exe` | `dist\` (nome = `app.exe_name`) |
 | `settings.json` do build | **Dentro** do bundle (congelado no pack) |
 | Assets / scripts PnP | Dentro do bundle |
-| Apps, favoritos, cache | `%LOCALAPPDATA%/<app.data_dir>/` |
+| Apps, favoritos, cache, telemetria.jsonl | `%LOCALAPPDATA%/<app.data_dir>/` |
 
 Override opcional: se existir `settings.json` **ao lado** do `.exe`, ele tem prioridade
 sobre o embutido (util para suporte; nao e o fluxo normal).
