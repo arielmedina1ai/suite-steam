@@ -11,7 +11,7 @@ import os
 import tempfile
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -554,26 +554,177 @@ def opcoes_filtro(events: list[dict[str, Any]]) -> dict[str, list[str]]:
     return {"usuarios": usuarios, "apps": apps, "acoes": acoes, "dias": dias}
 
 
-def serie_grafico(
-    events: list[dict[str, Any]],
-    *,
-    usuario: str = "",
-    app: str = "",
-    acao: str = "",
-) -> tuple[str, list[tuple[str, int]]]:
-    """Barras do consolidado ja filtrado. A dimensao muda se o filtro a fixou."""
-    resumo = resumir_telemetria(events)
-    if not (acao or "").strip():
-        return "Por acao", list(resumo["por_acao"])
-    if not (app or "").strip():
-        return "Por app", list(resumo["por_app"])
-    if not (usuario or "").strip():
-        return "Por usuario", list(resumo["por_usuario"])
-    dias: dict[str, int] = {}
+VISUALIZACAO_PADRAO = "uso_no_tempo"
+
+VISUALIZACOES: tuple[dict[str, str], ...] = (
+    {
+        "chave": "uso_no_tempo",
+        "titulo": "Uso no tempo",
+        "nota": "Eventos por dia. Serve para ver tendencia.",
+        "tipo": "linha",
+    },
+    {
+        "chave": "por_aplicativo",
+        "titulo": "Por aplicativo",
+        "nota": "Total por app. Serve para comparar volume.",
+        "tipo": "barras",
+    },
+    {
+        "chave": "por_usuario",
+        "titulo": "Por usuario",
+        "nota": "Total por usuario. Serve quando ha muitos nomes.",
+        "tipo": "barras_h",
+    },
+    {
+        "chave": "acoes_por_aplicativo",
+        "titulo": "Acoes por aplicativo",
+        "nota": "Cada app com as acoes empilhadas. Serve para ver a composicao.",
+        "tipo": "empilhadas",
+    },
+    {
+        "chave": "participacao_das_acoes",
+        "titulo": "Participacao das acoes",
+        "nota": "Fatia de cada acao no total filtrado. Serve para proporcao.",
+        "tipo": "rosca",
+    },
+    {
+        "chave": "aberturas_da_suite",
+        "titulo": "Aberturas da Suite",
+        "nota": "So abriu_suite por dia. Serve para ver adocao ao longo do tempo.",
+        "tipo": "area",
+    },
+)
+
+_VISUAL_POR_CHAVE = {item["chave"]: item for item in VISUALIZACOES}
+
+_MENSAGEM_VAZIA = {
+    "uso_no_tempo": "Nenhum evento com data neste filtro.",
+    "por_aplicativo": "Nenhum aplicativo neste filtro.",
+    "por_usuario": "Nenhum usuario neste filtro.",
+    "acoes_por_aplicativo": "Nenhuma acao neste filtro.",
+    "participacao_das_acoes": "Nenhuma acao neste filtro.",
+    "aberturas_da_suite": "Nenhuma abertura da Suite neste filtro.",
+}
+
+
+def visualizacao_por_chave(chave: str) -> dict[str, str]:
+    return dict(_VISUAL_POR_CHAVE.get(chave) or _VISUAL_POR_CHAVE[VISUALIZACAO_PADRAO])
+
+
+def _eixo_dias(events: list[dict[str, Any]]) -> list[str]:
+    """Dias do recorte, preenchendo buracos curtos para a linha nao pular o zero."""
+    dias = sorted(
+        {
+            dia
+            for item in events
+            if (dia := dia_do_quando(str(item.get("quando") or "")))
+        }
+    )
+    if len(dias) < 2:
+        return dias
+    inicio = date.fromisoformat(dias[0])
+    fim = date.fromisoformat(dias[-1])
+    if (fim - inicio).days > 120:
+        return dias
+    eixo: list[str] = []
+    atual = inicio
+    while atual <= fim:
+        eixo.append(atual.isoformat())
+        atual += timedelta(days=1)
+    return eixo
+
+
+def contagem_por_dia(events: list[dict[str, Any]], *, somente: str = "") -> list[tuple[str, int]]:
+    """Eventos por dia. ``somente`` conta uma acao e mantem os outros dias em zero."""
+    eixo = _eixo_dias(events)
+    contagem = {dia: 0 for dia in eixo}
+    alvo = (somente or "").strip()
     for item in events:
-        dia = dia_do_quando(str(item.get("quando") or "")) or "sem data"
-        dias[dia] = dias.get(dia, 0) + 1
-    return "Por dia", sorted(dias.items())
+        dia = dia_do_quando(str(item.get("quando") or ""))
+        if not dia or dia not in contagem:
+            continue
+        if alvo and str(item.get("acao") or "").strip() != alvo:
+            continue
+        contagem[dia] += 1
+    return [(dia, contagem[dia]) for dia in eixo]
+
+
+def _acoes_presentes(events: list[dict[str, Any]]) -> list[str]:
+    presentes = {str(item.get("acao") or "").strip() for item in events}
+    presentes.discard("")
+    ordem = [acao for acao in ACOES if acao in presentes]
+    ordem.extend(sorted(acao for acao in presentes if acao not in ACOES))
+    return ordem
+
+
+def acoes_por_aplicativo(
+    events: list[dict[str, Any]],
+) -> tuple[list[tuple[str, str]], list[tuple[str, list[int]]]]:
+    """Acoes na ordem fixa e, por app, as contagens alinhadas a essa ordem."""
+    acoes = _acoes_presentes(events)
+    por_app: dict[str, dict[str, int]] = {}
+    for item in events:
+        app = str(item.get("app") or "").strip() or "sem app"
+        acao = str(item.get("acao") or "").strip()
+        if not acao:
+            continue
+        por_app.setdefault(app, {})
+        por_app[app][acao] = por_app[app].get(acao, 0) + 1
+    linhas = [
+        (app, [mapa.get(acao, 0) for acao in acoes])
+        for app, mapa in por_app.items()
+    ]
+    linhas.sort(key=lambda par: (-sum(par[1]), par[0].lower()))
+    rotulos = [(acao, ACAO_ROTULO.get(acao, acao)) for acao in acoes]
+    return rotulos, linhas
+
+
+def dados_visualizacao(events: list[dict[str, Any]], chave: str) -> dict[str, Any]:
+    """Serie do grafico escolhido. O recorte ja vem filtrado."""
+    base = visualizacao_por_chave(chave)
+    chave_ok = base["chave"]
+    resumo = resumir_telemetria(events)
+    serie: list[tuple[str, int]] = []
+    fatias: list[tuple[str, str, int]] = []
+    acoes: list[tuple[str, str]] = []
+    linhas: list[tuple[str, list[int]]] = []
+    if chave_ok == "uso_no_tempo":
+        serie = contagem_por_dia(events)
+        vazio = not serie
+    elif chave_ok == "por_aplicativo":
+        serie = list(resumo["por_app"])
+        vazio = not serie
+    elif chave_ok == "por_usuario":
+        serie = list(resumo["por_usuario"])
+        vazio = not serie
+    elif chave_ok == "acoes_por_aplicativo":
+        acoes, linhas = acoes_por_aplicativo(events)
+        vazio = not linhas
+    elif chave_ok == "participacao_das_acoes":
+        presentes = _acoes_presentes(events)
+        contagem = {str(item.get("acao") or "").strip(): 0 for item in events}
+        for item in events:
+            acao = str(item.get("acao") or "").strip()
+            if acao:
+                contagem[acao] = contagem.get(acao, 0) + 1
+        fatias = [
+            (acao, ACAO_ROTULO.get(acao, acao), contagem.get(acao, 0))
+            for acao in presentes
+            if contagem.get(acao, 0)
+        ]
+        vazio = not fatias
+    else:
+        serie = contagem_por_dia(events, somente="abriu_suite")
+        vazio = not serie or not any(qtd for _dia, qtd in serie)
+    return {
+        **base,
+        "serie": serie,
+        "fatias": fatias,
+        "acoes": acoes,
+        "linhas": linhas,
+        "vazio": vazio,
+        "mensagem": _MENSAGEM_VAZIA[chave_ok] if vazio else "",
+    }
 
 
 def load_consolidated_copy(path: Path | None = None) -> list[dict[str, Any]]:
@@ -1065,6 +1216,7 @@ class TelemetriaCatalogState:
     filtro_acao: str = ""
     filtro_de: str = ""
     filtro_ate: str = ""
+    visualizacao: str = ""
 
 
 def save_telemetria_pointer(

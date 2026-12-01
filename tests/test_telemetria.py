@@ -39,7 +39,7 @@ from services.telemetria import (
     upload_new_file,
     resumir_telemetria,
     filtrar_telemetria,
-    serie_grafico,
+    dados_visualizacao,
     load_consolidated_copy,
     read_consolidated_version,
     save_consolidated_copy,
@@ -397,6 +397,8 @@ class AbaTests(unittest.TestCase):
         self.assertIn("Consolidar", tela)
         self.assertIn("Ainda nao ha consolidado.", tela)
         self.assertNotIn("Por acao", tela)
+        self.assertNotIn("Visualizacao", tela)
+        self.assertNotIn("Uso no tempo", tela)
         self.assertEqual(len(layout.controls), 2)
         self.assertNotIn("Escreva", tela)
         self.assertNotIn("Escolher arquivo", tela)
@@ -460,12 +462,92 @@ class AbaTests(unittest.TestCase):
         self.assertIn("Por app", tela)
         self.assertIn("Por usuario", tela)
         self.assertIn("Abriu a Suite", tela)
-        self.assertIn("Grafico", tela)
+        self.assertIn("Visualizacao", tela)
+        self.assertIn("Uso no tempo", tela)
+        self.assertIn("Serve para ver tendencia.", tela)
+        self.assertNotIn("Serve para comparar volume.", tela)
         self.assertIn("Usuario", tela)
         self.assertIn("Acao", tela)
         self.assertIn("De", tela)
         self.assertIn("Ate", tela)
         self.assertNotIn("Ainda nao ha consolidado.", tela)
+
+    def test_seletor_troca_uma_visualizacao(self) -> None:
+        eventos = json.loads((ROOT / "telemetria.example.json").read_text(encoding="utf-8"))
+
+        def montar(visualizacao: str) -> str:
+            row = ft.Row()
+            host = ft.Container()
+            layout = ft.Column()
+            holder = ft.Container()
+
+            def noop(*_args, **_kwargs):
+                return None
+
+            bind_catalog_view(
+                CatalogData(),
+                PublishFormState(),
+                StructureFormState(),
+                "telemetria",
+                on_tab=noop,
+                on_select_app=noop,
+                on_save=noop,
+                on_cancel=noop,
+                on_pick=noop,
+                on_field=noop,
+                on_reopen=noop,
+                on_structure_select=noop,
+                on_structure_field=noop,
+                on_structure_toggle_app=noop,
+                on_structure_new=noop,
+                on_structure_new_subsetor=noop,
+                on_structure_delete=noop,
+                on_structure_save=noop,
+                on_structure_reopen=noop,
+                tab_row=row,
+                session_host=host,
+                publish_layout=ft.Column(),
+                estrutura_layout=ft.Row(),
+                publish_select=ft.Container(),
+                publish_edit=ft.Container(),
+                structure_select=ft.Container(),
+                structure_edit=ft.Container(),
+                telemetria=TelemetriaCatalogState(
+                    url=UNIQUE,
+                    dest_folder=PASTA,
+                    events=eventos,
+                    visualizacao=visualizacao,
+                ),
+                telemetria_layout=layout,
+                telemetria_body=holder,
+            )
+            tela = "\n".join(_texts(host))
+            self.assertIn("Link", tela)
+            self.assertIn("Pasta destino", tela)
+            self.assertIn("Consolidar", tela)
+            return tela
+
+        rosca = montar("participacao_das_acoes")
+        self.assertIn("Serve para proporcao.", rosca)
+        self.assertIn("16,7%", rosca)
+        self.assertNotIn("Serve para ver tendencia.", rosca)
+        self.assertNotIn("Serve para ver adocao ao longo do tempo.", rosca)
+        area = montar("aberturas_da_suite")
+        self.assertIn("Serve para ver adocao ao longo do tempo.", area)
+        self.assertIn("Pico: 1 em 03/11", area)
+        self.assertNotIn("16,7%", area)
+        barras = montar("por_aplicativo")
+        self.assertIn("Serve para comparar volume.", barras)
+        self.assertIn("relatorio-producao", barras)
+        self.assertNotIn("Pico:", barras)
+        nomes = montar("por_usuario")
+        self.assertIn("Serve quando ha muitos nomes.", nomes)
+        self.assertNotIn("Serve para comparar volume.", nomes)
+        empilhadas = montar("acoes_por_aplicativo")
+        self.assertIn("Serve para ver a composicao.", empilhadas)
+        self.assertIn("Executou 1", empilhadas)
+        padrao = montar("nao-existe")
+        self.assertIn("Serve para ver tendencia.", padrao)
 
     def test_filtro_restringe_grafico_e_totais(self) -> None:
         eventos = [
@@ -498,15 +580,47 @@ class AbaTests(unittest.TestCase):
         self.assertEqual([item["usuario"] for item in no_dia], ["joao", "maria"])
         fora = filtrar_telemetria(eventos, de="2026-11-05", ate="2026-11-05")
         self.assertEqual(fora, [])
-        titulo, barras = serie_grafico(so_maria)
-        self.assertEqual(titulo, "Por acao")
-        self.assertEqual(barras[0][0], "Abriu a Suite")
-        titulo_app, barras_app = serie_grafico(
+        uso = dados_visualizacao(so_maria, "uso_no_tempo")
+        self.assertEqual(uso["tipo"], "linha")
+        self.assertEqual(dict(uso["serie"]), {"2026-11-03": 1, "2026-11-04": 1})
+        apps = dados_visualizacao(filtrar_telemetria(eventos, acao="executou"), "por_aplicativo")
+        self.assertEqual(apps["serie"], [("relatorio-producao", 1)])
+        aberturas = dados_visualizacao(eventos, "aberturas_da_suite")
+        self.assertEqual(aberturas["tipo"], "area")
+        self.assertEqual(aberturas["serie"], [("2026-11-03", 1), ("2026-11-04", 0)])
+        sem_abertura = dados_visualizacao(
             filtrar_telemetria(eventos, acao="executou"),
-            acao="executou",
+            "aberturas_da_suite",
         )
-        self.assertEqual(titulo_app, "Por app")
-        self.assertEqual(barras_app, [("relatorio-producao", 1)])
+        self.assertTrue(sem_abertura["vazio"])
+        self.assertIn("abertura", sem_abertura["mensagem"])
+        usuarios = dados_visualizacao(eventos, "por_usuario")
+        self.assertEqual(usuarios["tipo"], "barras_h")
+        self.assertEqual(usuarios["serie"][0], ("maria", 2))
+        fatias = dados_visualizacao(eventos, "participacao_das_acoes")
+        self.assertEqual(
+            [(rotulo, qtd) for _chave, rotulo, qtd in fatias["fatias"]],
+            [("Abriu a Suite", 1), ("Executou", 1), ("Encerrou", 1)],
+        )
+        empilhadas = dados_visualizacao(eventos, "acoes_por_aplicativo")
+        self.assertEqual(empilhadas["linhas"][0][0], "relatorio-producao")
+        self.assertEqual(sum(empilhadas["linhas"][0][1]), 2)
+        com_buraco = filtrar_telemetria(
+            eventos
+            + [
+                {
+                    "usuario": "maria",
+                    "quando": "2026-11-06 08:00:00",
+                    "acao": "abriu_suite",
+                    "app": "suite",
+                    "versao": "0.2.0",
+                }
+            ],
+            usuario="maria",
+        )
+        dias = dict(dados_visualizacao(com_buraco, "uso_no_tempo")["serie"])
+        self.assertEqual(dias["2026-11-05"], 0)
+        self.assertEqual(dias["2026-11-06"], 1)
 
     def test_leitura_falha_nao_apaga_o_consolidado(self) -> None:
         class Catalogo:
