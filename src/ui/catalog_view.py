@@ -131,8 +131,9 @@ def bind_catalog_view(
             holder=telemetria_body,
             panel=painel,
         )
-        telemetria_body.expand = True
+        telemetria_body.expand = False
         painel.expand = True
+        painel.height = None
         telemetria_layout.expand = True
         telemetria_layout.spacing = 12
         telemetria_layout.controls = [telemetria_body, painel]

@@ -401,6 +401,11 @@ class AbaTests(unittest.TestCase):
         self.assertNotIn("Visualizacao", tela)
         self.assertNotIn("Uso no tempo", tela)
         self.assertEqual(len(layout.controls), 2)
+        self.assertEqual(holder.height, 240)
+        self.assertLess(holder.height, 280)
+        self.assertIs(holder.expand, False)
+        self.assertTrue(layout.controls[1].expand)
+        self.assertIsNone(layout.controls[1].height)
         self.assertNotIn("Escreva", tela)
         self.assertNotIn("Escolher arquivo", tela)
 

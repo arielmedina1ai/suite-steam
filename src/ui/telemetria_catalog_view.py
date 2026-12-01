@@ -22,6 +22,9 @@ from services.telemetria import (
 from ui.progress_util import bar_value, label as progress_label
 from ui.publish_view import _remember_scroll, bind_form_section, notice_banner, option7_text
 
+# O frame Selecionar ou adicionar da aba Dicas mede 280.
+_SELECT_HEIGHT = 240
+
 
 def _contagem(nome: str, quantidade: int) -> ft.Row:
     return ft.Row(
@@ -646,7 +649,8 @@ def bind_telemetria_form(
         ],
         on_scroll_offset=lambda value: _remember_scroll(form, "select_scroll", value),
         preserve_inner=form.hold_scroll,
-        expand=True,
+        expand=False,
+        height=_SELECT_HEIGHT,
         footer=[
             notice_banner(
                 done_text,
