@@ -643,26 +643,6 @@ def bind_telemetria_form(
                 min_lines=2,
                 max_lines=4,
             ),
-            ft.Text(
-                "Cole o link do arquivo e a pasta de destino. Salvar grava o link "
-                "no catalogo, como foi colado. Cada lote sobe um arquivo novo na pasta. "
-                "Consolidar baixa esses lotes, junta as linhas sem repetir e grava "
-                "telemetria.json no link do arquivo.",
-                size=12,
-                color="#8AA797",
-            ),
-            ft.Text(
-                "O registro esta ativo neste computador.",
-                size=14,
-                weight=ft.FontWeight.W_600,
-                color=config.COLOR_TEXT,
-            ),
-            ft.Text(
-                "Ninguem preenche formulario. A Suite grava abertura, execucao, "
-                "saida, download, atualizacao e desinstalacao.",
-                size=12,
-                color="#8AA797",
-            ),
         ],
         on_scroll_offset=lambda value: _remember_scroll(form, "select_scroll", value),
         preserve_inner=form.hold_scroll,
