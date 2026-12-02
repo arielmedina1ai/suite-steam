@@ -10,10 +10,11 @@ abertura do programa.
 | Publico (versionado) | Local / SharePoint | Para que serve |
 | -------------------- | ------------------ | -------------- |
 | `settings.example.json` | `settings.json` | Nome/empresa/exe/pasta de dados, textos da home, cores, URL do catalog.json |
-| `catalog.example.json` | `catalog.json` no SharePoint | Suite update, gerencias, setores, apps, ponteiros `dicas`, `links` e `feedback` |
+| `catalog.example.json` | `catalog.json` no SharePoint | Suite update, gerencias, setores, apps, ponteiros `dicas`, `links`, `feedback` e `telemetria` |
 | `tips.example.json` | `tips.json` no SharePoint | Corpo das dicas (`titulo` e `texto`). Nao e o bloco do catalogo |
 | `links.example.json` | `links.json` no SharePoint | Corpo dos links (grupos com `titulo`, `descricao` e `url`). Nao e o bloco do catalogo |
 | `feedback.example.json` | `feedback.json` no SharePoint | Lista de envios. Nao e o bloco do catalogo |
+| `telemetria.example.json` | `telemetria.json` no link do arquivo | Consolidado dos lotes. Nao e o bloco do catalogo nem os .jsonl da pasta |
 | `assets/branding/*.example.png` | `logo.png` / `hero.png` / `window_icon.png` | Logo sidebar, banner home, icone janela |
 | `scripts/*.ps1` | (fixos) | Download/upload via PnP |
 
@@ -102,6 +103,11 @@ Estrutura completa (veja `catalog.example.json`):
     "versao": "1",
     "introducao": "Pode falar do uso no dia a dia, agradecer, sugerir uma melhoria ou apontar um bug.",
     "confirmacao": "Feedback enviado."
+  },
+  "telemetria": {
+    "url": "https://empresa.sharepoint.com/teams/seu-time/_layouts/15/download.aspx?UniqueId=...",
+    "versao": "1",
+    "pasta": "https://empresa.sharepoint.com/sites/seu-site/Documentos%20Compartilhados/Forms/AllItems.aspx?id=%2Fsites%2Fseu-site%2FDocumentos%20Compartilhados%2Fpasta-telemetria"
   },
   "gerencia_geral": "Geral",
   "gerencias": [
@@ -382,6 +388,54 @@ com a url como foi colada (um `download.aspx?UniqueId=` nao e reescrito).
 `feedback.versao` sobe 1 so se esse envio do catalogo der certo. A lista
 no `feedback.json` nao e regravada.
 
+### Telemetria (opcional)
+
+O bloco `telemetria` segue o formato de `dicas`, `links` e `feedback`: `url`
+e o link do arquivo (`download.aspx?UniqueId=` colado como esta) e `versao`.
+`pasta` e o link da pasta para onde cada lote novo sobe. Sem `pasta`, a Suite
+so grava na maquina. O envio nao usa `url` e nao regrava um arquivo compartilhado.
+
+O arquivo local e `%LOCALAPPDATA%/<app.data_dir>/telemetria.jsonl` (uma linha
+JSON por evento: `usuario`, `quando`, `acao`, `app`, `versao`; `duracao_s` so
+em `encerrou`). `usuario` e so a parte depois da barra. `quando` usa o mesmo
+formato do feedback, em America/Sao_Paulo.
+
+`pasta` e o link da pasta (AllItems, caminho direto ou link `:f:` da pasta).
+O envio usa o mesmo upload de pasta de Dicas, Links e Feedback. Um
+`download.aspx?UniqueId=` nao e pasta: esse formato so regrava o arquivo
+do link. Cada lote continua um arquivo novo
+`telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl` dentro da pasta indicada.
+Os .jsonl da pasta nao sao regravados.
+
+**Consolidar**, na aba, baixa todos os `.jsonl` dessa pasta, junta as linhas
+sem repetir a mesma linha e grava um unico `telemetria.json` no link do
+arquivo, no mesmo envio do `feedback.json`. So depois de gravar e de reler o
+arquivo remoto com as mesmas linhas, apaga esses `.jsonl` da pasta. Se a
+gravacao ou a conferencia falhar, os lotes ficam. `telemetria.versao` sobe 1 so
+se esse arquivo foi gravado. O exemplo desse consolidado esta em
+[`telemetria.example.json`](telemetria.example.json), na raiz, ao lado de
+`feedback.example.json`. A metade de baixo da aba le esse consolidado e mostra
+totais por acao, por app e por usuario, e um grafico por vez. O seletor troca
+entre uso no tempo (linha), por aplicativo (barras), por usuario (barras
+horizontais), acoes por aplicativo (barras empilhadas), participacao das acoes
+(rosca) e aberturas da Suite (area). Os filtros de usuario, app, acao e
+periodo (`quando`) valem para o grafico escolhido. Sem o arquivo, diz que
+ainda nao ha consolidado. Falha de pasta ou de link nao interrompe a Suite.
+
+A Suite grava `abriu_suite` (app `suite`), `executou`, `encerrou`, `baixou`,
+`atualizou` e `desinstalou`. **Sair** nao envia: o `telemetria.jsonl` fica na
+maquina. Na abertura seguinte, se ainda houver linha de antes, sobe um arquivo
+novo `telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl` para `pasta`. Logo depois
+da atualizacao automatica das 10:00, se houver linha local nao enviada, sobe
+o lote do mesmo jeito. Sucesso apaga so essas linhas. Falha, ou nenhuma linha,
+nao mexe no arquivo. O envio usa a sessao PnP WebLogin.
+
+A aba **Telemetria** fica logo depois de **Feedback**, com o mesmo acesso de
+`publish.users`. Os campos sao **Link** e **Pasta destino**. Nao ha formulario
+para a pessoa preencher. A aba mostra que o registro esta ativo. **Salvar**
+grava o link do arquivo no `catalog.json` como foi colado, grava a pasta e
+sobe `versao` em 1 so se esse envio do catalogo der certo.
+
 ### Gerencias
 
 Cada gerencia lista os `id`s dos apps que ela exibe. O mesmo app pode entrar em
@@ -542,7 +596,7 @@ notificacao (Abrir / Sair). Minimizar deixa a janela na barra de tarefas. **Inic
 - **Tutorial** (contornado, so com o app instalado e se houver markdown ou video)
 - **Atualizar versao** (quando `versao` do catalogo difere da instalada; se **esse**
   processo estiver aberto, o hub encerra, instala e reabre)
-- **Catalogo** (so se o login Windows estiver em `publish.users`): abas Publicar (criar/editar apps), Estrutura (gerencias, setores, sub-setores), Links (links.json), Dicas (tips.json) e Feedback (ponteiro e leitura do feedback.json); envio para `publish.folder_url`
+- **Catalogo** (so se o login Windows estiver em `publish.users`): abas Publicar (criar/editar apps), Estrutura (gerencias, setores, sub-setores), Links (links.json), Dicas (tips.json), Feedback (ponteiro e leitura do feedback.json) e Telemetria (registro ativo, link do arquivo e pasta do SharePoint); envio para `publish.folder_url`
 - Barra de progresso com percentual durante download/update (indeterminado no WebLogin)
 - **Enviar para SharePoint** (se houver `upload_url`)
 - **Desinstalar**
@@ -567,7 +621,7 @@ O **desenvolvedor** edita `settings.json` e gera o pack. O arquivo e embutido no
 | `{exe_name}.exe` | `dist\` (nome = `app.exe_name`) |
 | `settings.json` do build | **Dentro** do bundle (congelado no pack) |
 | Assets / scripts PnP | Dentro do bundle |
-| Apps, favoritos, cache | `%LOCALAPPDATA%/<app.data_dir>/` |
+| Apps, favoritos, cache, telemetria.jsonl | `%LOCALAPPDATA%/<app.data_dir>/` |
 
 Override opcional: se existir `settings.json` **ao lado** do `.exe`, ele tem prioridade
 sobre o embutido (util para suporte; nao e o fluxo normal).

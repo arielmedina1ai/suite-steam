@@ -17,6 +17,11 @@
     "introducao": "Pode falar do uso no dia a dia, agradecer, sugerir uma melhoria ou apontar um bug.",
     "confirmacao": "Feedback enviado."
   },
+  "telemetria": {
+    "url": "https://empresa.sharepoint.com/teams/seu-time/_layouts/15/download.aspx?UniqueId=...",
+    "versao": "1",
+    "pasta": "https://empresa.sharepoint.com/sites/seu-site/Documentos%20Compartilhados/Forms/AllItems.aspx?id=%2Fsites%2Fseu-site%2FDocumentos%20Compartilhados%2Fpasta-telemetria"
+  },
   "gerencia_geral": "Geral",
   "gerencias": [
     {

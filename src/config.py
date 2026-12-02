@@ -215,6 +215,11 @@ LINKS_VERSION_FILE = CATALOG_CACHE_DIR / "links.versao"
 # feedback.json baixado e a versao que ja deu certo. A versao so muda depois do arquivo.
 FEEDBACK_FILE = CATALOG_CACHE_DIR / "feedback.json"
 FEEDBACK_VERSION_FILE = CATALOG_CACHE_DIR / "feedback.versao"
+# Eventos locais. Nao e cache do catalogo: fica na raiz do data_dir.
+TELEMETRIA_FILE = USER_DATA_DIR / "telemetria.jsonl"
+# telemetria.json consolidado, baixado do link do arquivo. A versao so muda depois.
+TELEMETRIA_CONSOLIDADO_FILE = CATALOG_CACHE_DIR / "telemetria.json"
+TELEMETRIA_CONSOLIDADO_VERSION_FILE = CATALOG_CACHE_DIR / "telemetria.versao"
 
 
 def user_downloads_dir() -> Path:

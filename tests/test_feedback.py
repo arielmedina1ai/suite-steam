@@ -805,7 +805,10 @@ class FeedbackListTests(unittest.TestCase):
             feedback_select=holders[8],
             feedback_edit=holders[9],
         )
-        self.assertEqual(_texts(row), ["Publicar", "Estrutura", "Links", "Dicas", "Feedback"])
+        self.assertEqual(
+            _texts(row),
+            ["Publicar", "Estrutura", "Links", "Dicas", "Feedback", "Telemetria"],
+        )
         host_texts = _texts(host)
         self.assertIn("1 - maria - 2026-11-03 - Relatorio", host_texts)
         top = host.content.controls[0]

@@ -90,6 +90,7 @@ Pasta sob `%LOCALAPPDATA%` definida por `app.data_dir` (padrao `SuiteApps`):
   favorites.json           # favoritos de aplicativos
   link_favorites.json      # favoritos de links, so neste computador
   preferences.json         # gerencia, iniciar com o Windows, dia da checagem automatica
+  telemetria.jsonl         # eventos locais, uma linha JSON por uso
   updates/                 # staging da nova versao do proprio SuiteApps
 ```
 

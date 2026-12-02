@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,8 @@ class RunningApp:
     app_id: str
     app_name: str
     popen: subprocess.Popen
+    versao: str = ""
+    started_at: float = 0.0
 
     def is_running(self) -> bool:
         return self.popen.poll() is None
@@ -32,6 +35,7 @@ def launch_file(
     *,
     app_id: str = "",
     app_name: str = "",
+    versao: str = "",
 ) -> RunningApp:
     """Abre o arquivo e devolve o processo para a UI acompanhar."""
     p = Path(path)
@@ -58,7 +62,13 @@ def launch_file(
     except Exception as exc:
         raise RunError(f"Nao foi possivel executar/abrir o arquivo: {exc}") from exc
 
-    return RunningApp(app_id=app_id, app_name=app_name or p.name, popen=popen)
+    return RunningApp(
+        app_id=app_id,
+        app_name=app_name or p.name,
+        popen=popen,
+        versao=versao,
+        started_at=time.monotonic(),
+    )
 
 
 def run_file(path: str | Path) -> None:

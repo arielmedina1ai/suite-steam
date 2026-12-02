@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Callable
 
 import config
-from models import AppInfo
+from models import AppInfo, InstallStatus
 from services.sharepoint_manager import baixar_do_sharepoint, parsear_link_sharepoint
 from services.storage import Storage
 from services.tutorial import download_tutorial_assets
@@ -44,6 +44,10 @@ class DownloadManager:
 
         pasta = self.storage.app_dir(app.id)
         nome = self._guess_filename(app)
+        try:
+            ja_instalado = self.storage.get_state(app.id).status == InstallStatus.INSTALLED
+        except Exception:
+            ja_instalado = False
 
         report(0.0, "Iniciando download via SharePoint (PnP)...")
         try:
@@ -58,6 +62,16 @@ class DownloadManager:
 
         if result.ok and result.path and result.path.exists():
             self.storage.set_installed(app.id, result.path, app.versao)
+            try:
+                from services.telemetria import record_event
+
+                record_event(
+                    acao="atualizou" if ja_instalado else "baixou",
+                    app=app.id,
+                    versao=app.versao,
+                )
+            except Exception:
+                pass
             message = (result.message or "Download concluido.").strip()
             try:
                 note, errors = download_tutorial_assets(app, progress=report)

@@ -231,15 +231,28 @@ def parsear_link_pasta_sharepoint(url: str) -> dict:
     parsed = urlparse(url)
     base = f"{parsed.scheme}://{parsed.netloc}"
 
-    if "AllItems.aspx" in url:
-        params = parse_qs(parsed.query)
-        if "id" in params:
-            id_path = unquote(params["id"][0])
-            partes = id_path.strip("/").split("/")
-            site_path = "/" + "/".join(partes[:2])
-            site_url = base + site_path
-            caminho_pasta = "/".join(partes[2:])
-            return {"site_url": site_url, "caminho_sp": caminho_pasta}
+    # UniqueId aponta um arquivo. O upload de pasta nao usa esse link.
+    if "download.aspx" in parsed.path.lower() and "uniqueid=" in url.lower():
+        raise ValueError(f"Link de arquivo UniqueId nao e pasta: {url}")
+
+    if "allitems.aspx" in parsed.path.lower():
+        params = {key.lower(): values for key, values in parse_qs(parsed.query).items()}
+        raw_id = ""
+        for key in ("id", "rootfolder"):
+            values = params.get(key) or []
+            if values and str(values[0]).strip():
+                raw_id = str(values[0])
+                break
+        if raw_id:
+            id_path = unquote(raw_id).strip()
+            if "://" in id_path:
+                id_path = urlparse(id_path).path
+            partes = [p for p in id_path.strip("/").split("/") if p]
+            if len(partes) >= 3:
+                site_path = "/" + "/".join(partes[:2])
+                site_url = base + site_path
+                caminho_pasta = "/".join(partes[2:])
+                return {"site_url": site_url, "caminho_sp": caminho_pasta}
 
     if any(
         p in url
@@ -254,8 +267,14 @@ def parsear_link_pasta_sharepoint(url: str) -> dict:
         ]
     ):
         info = parsear_link_sharepoint(url)
-        partes = (info.get("caminho_sp") or "").split("/")
-        caminho_pasta = "/".join(partes[:-1]) if info.get("nome_arquivo") else "/".join(partes)
+        partes = [p for p in str(info.get("caminho_sp") or "").split("/") if p]
+        # :f: e a propria pasta. Nos outros links o ultimo trecho e o arquivo.
+        if "/:f:/" in url.lower() or not info.get("nome_arquivo"):
+            caminho_pasta = "/".join(partes)
+        else:
+            caminho_pasta = "/".join(partes[:-1])
+        if not caminho_pasta:
+            raise ValueError(f"Formato de URL do SharePoint nao reconhecido: {url}")
         return {"site_url": info["site_url"], "caminho_sp": caminho_pasta}
 
     path = unquote(parsed.path).strip("/")
@@ -528,6 +547,32 @@ class PnPWebLoginSession:
             return SharePointResult(ok=True, path=arquivo, message="Upload concluido.")
         return SharePointResult(ok=False, message=str(ack.get("error") or "Falha no upload."))
 
+    def upload_new_in_folder(
+        self,
+        arquivo: Path,
+        *,
+        site_url: str,
+        unique_id: str,
+        nome_arquivo: str,
+    ) -> SharePointResult:
+        """Envia um arquivo novo para a pasta do UniqueId. Nao baixa nem regrava."""
+        if not arquivo.is_file():
+            return SharePointResult(ok=False, message=f"Arquivo local nao encontrado: {arquivo}")
+        if not site_url or not unique_id or not nome_arquivo:
+            return SharePointResult(ok=False, message="Pasta, UniqueId ou nome ausente.")
+        ack = self._send(
+            {
+                "op": "upload_new_in_folder",
+                "site_url": site_url or self.site_url,
+                "arquivo_local": str(arquivo.resolve()),
+                "unique_id": unique_id,
+                "nome_arquivo": nome_arquivo,
+            }
+        )
+        if ack.get("ok"):
+            return SharePointResult(ok=True, path=arquivo, message="Upload concluido.")
+        return SharePointResult(ok=False, message=str(ack.get("error") or "Falha no upload."))
+
     def delete_remote(self, file_url: str) -> SharePointResult:
         raw = (file_url or "").strip()
         if not raw.lower().startswith(("http://", "https://")):
@@ -558,6 +603,31 @@ class PnPWebLoginSession:
                     "nome_arquivo": nome,
                 }
             )
+        if ack.get("ok"):
+            return SharePointResult(ok=True, message="Arquivo removido no SharePoint.")
+        return SharePointResult(ok=False, message=str(ack.get("error") or "Falha ao excluir no SharePoint."))
+
+    def delete_file_in_folder(self, folder_url: str, name: str) -> SharePointResult:
+        raw = (folder_url or "").strip()
+        nome = (name or "").strip()
+        if not raw.lower().startswith(("http://", "https://")):
+            return SharePointResult(ok=False, message="Link da pasta ausente.")
+        if not nome or "/" in nome or "\\" in nome:
+            return SharePointResult(ok=False, message="Nome do lote ausente.")
+        try:
+            info = parsear_link_pasta_sharepoint(raw)
+        except ValueError as exc:
+            return SharePointResult(ok=False, message=str(exc))
+        base = str(info.get("caminho_sp") or "").strip("/")
+        caminho = f"{base}/{nome}" if base else nome
+        ack = self._send(
+            {
+                "op": "delete_path",
+                "site_url": str(info.get("site_url") or self.site_url),
+                "caminho_sp": caminho,
+                "nome_arquivo": nome,
+            }
+        )
         if ack.get("ok"):
             return SharePointResult(ok=True, message="Arquivo removido no SharePoint.")
         return SharePointResult(ok=False, message=str(ack.get("error") or "Falha ao excluir no SharePoint."))

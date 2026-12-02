@@ -404,6 +404,60 @@ class AutomaticSyncTests(unittest.TestCase):
             self.assertFalse(app.sync_detail_open)
             self.assertEqual(app.preferences.get_last_auto_catalog_check(), "")
 
+    def test_depois_das_10_envia_o_lote_se_houver_linha(self) -> None:
+        result = CatalogSyncResult(catalog=CatalogData(apps=[AppInfo(id="novo", nome="Novo")]), ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _app(self._prefs(tmp))
+            enviados: list[str] = []
+            with (
+                patch("main.SharePointCatalogProvider", return_value=_Provider(result)),
+                patch("main.sao_paulo_now", return_value=_at(10, 5)),
+                patch("main.has_unsent_telemetry", return_value=True),
+                patch("main.send_pending", side_effect=lambda url, **_kwargs: enviados.append(url) or "sent"),
+            ):
+                SuiteApp._sync_catalog_worker(app, False, automatic=True)
+            self.assertEqual(enviados, [""])
+            self.assertEqual(app.preferences.get_last_auto_catalog_check(), "2026-10-13")
+
+    def test_depois_das_10_sem_linha_nao_envia(self) -> None:
+        result = CatalogSyncResult(catalog=CatalogData(apps=[AppInfo(id="novo", nome="Novo")]), ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _app(self._prefs(tmp))
+            with (
+                patch("main.SharePointCatalogProvider", return_value=_Provider(result)),
+                patch("main.sao_paulo_now", return_value=_at(10, 5)),
+                patch("main.has_unsent_telemetry", return_value=False),
+                patch("main.send_pending") as send,
+            ):
+                SuiteApp._sync_catalog_worker(app, False, automatic=True)
+            send.assert_not_called()
+
+    def test_busca_manual_nao_envia_telemetria(self) -> None:
+        result = CatalogSyncResult(catalog=CatalogData(apps=[AppInfo(id="novo", nome="Novo")]), ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _app(self._prefs(tmp))
+            with (
+                patch("main.SharePointCatalogProvider", return_value=_Provider(result)),
+                patch("main.has_unsent_telemetry", return_value=True),
+                patch("main.send_pending") as send,
+            ):
+                SuiteApp._sync_catalog_worker(app, False, automatic=False)
+            send.assert_not_called()
+
+    def test_sair_nao_envia_telemetria(self) -> None:
+        app = SuiteApp.__new__(SuiteApp)
+        app._exiting = False
+        app._tray = None
+        app.page = type("Pagina", (), {"run_task": lambda self, fn: None})()
+        with (
+            patch("main.send_pending") as send,
+            patch("main.has_unsent_telemetry") as pending,
+        ):
+            SuiteApp._quit_app(app)
+        send.assert_not_called()
+        pending.assert_not_called()
+        self.assertTrue(app._exiting)
+
     def test_progress_does_not_write_the_line_onto_the_catalog_shell(self) -> None:
         import flet as ft
 
