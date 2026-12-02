@@ -50,6 +50,9 @@ class _Page:
     def update(self) -> None:
         self.updates += 1
 
+    def add(self, *controls) -> None:
+        return None
+
     def run_thread(self, fn) -> None:
         self.threads.append(fn)
 
@@ -77,6 +80,84 @@ class WindowEventTests(unittest.TestCase):
         self.assertTrue(page.window.skip_task_bar)
         self.assertTrue(page.window.minimized)
         self.assertTrue(page.window.prevent_close)
+
+    def test_reapply_keeps_the_window_maximized(self) -> None:
+        app, page = self._app()
+
+        async def _ready() -> None:
+            return None
+
+        page.window.wait_until_ready_to_show = _ready
+        asyncio.run(SuiteApp._reapply_prevent_close(app))
+        self.assertTrue(page.window.maximized)
+        self.assertTrue(page.window.prevent_close)
+        self.assertEqual(page.window.on_event.__func__, SuiteApp._on_window_event)
+        self.assertEqual(page.updates, 1)
+
+    def test_setup_opens_the_window_maximized(self) -> None:
+        page = _Page()
+        app = SuiteApp.__new__(SuiteApp)
+        app.page = page
+        app.can_publish = False
+        app.root_row = object()
+        with patch("main.sys.platform", "linux"), patch(
+            "main.config.resolve_window_icon", return_value=None
+        ):
+            SuiteApp._setup_page(app)
+        self.assertTrue(page.window.maximized)
+        self.assertEqual(page.window.width, 1180)
+        self.assertEqual(page.window.height, 760)
+        self.assertEqual(page.window.min_width, 900)
+        self.assertEqual(page.window.min_height, 600)
+
+    def test_unmaximize_keeps_the_restored_flag(self) -> None:
+        app, page = self._app()
+        page.window.maximized = True
+        SuiteApp._on_window_event(app, _Event("UNMAXIMIZE"))
+        self.assertFalse(page.window.maximized)
+        self.assertEqual(page.updates, 0)
+        self.assertTrue(page.window.visible)
+
+    def test_minimize_clears_the_maximized_flag(self) -> None:
+        app, page = self._app()
+        page.window.maximized = True
+        SuiteApp._on_window_event(app, _Event("MINIMIZE"))
+        self.assertTrue(page.window.minimized)
+        self.assertFalse(page.window.maximized)
+        self.assertTrue(page.window.visible)
+        self.assertFalse(page.window.skip_task_bar)
+        self.assertEqual(page.updates, 1)
+
+    def test_show_from_tray_opens_maximized(self) -> None:
+        app, page = self._app()
+        page.window.visible = False
+        page.window.minimized = True
+        page.window.skip_task_bar = True
+        page.window.maximized = False
+
+        async def _to_front() -> None:
+            return None
+
+        page.window.to_front = _to_front
+        asyncio.run(SuiteApp._show_from_tray_async(app))
+        self.assertTrue(page.window.visible)
+        self.assertFalse(page.window.minimized)
+        self.assertFalse(page.window.skip_task_bar)
+        self.assertTrue(page.window.maximized)
+        self.assertTrue(page.window.prevent_close)
+
+        page.window.visible = False
+        page.window.minimized = True
+        page.window.maximized = True
+
+        def _no_task(_fn) -> None:
+            raise RuntimeError("sem loop")
+
+        page.run_task = _no_task
+        SuiteApp._show_from_tray(app)
+        self.assertTrue(page.window.visible)
+        self.assertFalse(page.window.minimized)
+        self.assertTrue(page.window.maximized)
 
 
 def _proc() -> SimpleNamespace:
