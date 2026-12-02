@@ -409,7 +409,9 @@ Os .jsonl da pasta nao sao regravados.
 
 **Consolidar**, na aba, baixa todos os `.jsonl` dessa pasta, junta as linhas
 sem repetir a mesma linha e grava um unico `telemetria.json` no link do
-arquivo, no mesmo envio do `feedback.json`. `telemetria.versao` sobe 1 so
+arquivo, no mesmo envio do `feedback.json`. So depois de gravar e de reler o
+arquivo remoto com as mesmas linhas, apaga esses `.jsonl` da pasta. Se a
+gravacao ou a conferencia falhar, os lotes ficam. `telemetria.versao` sobe 1 so
 se esse arquivo foi gravado. O exemplo desse consolidado esta em
 [`telemetria.example.json`](telemetria.example.json), na raiz, ao lado de
 `feedback.example.json`. A metade de baixo da aba le esse consolidado e mostra
@@ -421,10 +423,12 @@ periodo (`quando`) valem para o grafico escolhido. Sem o arquivo, diz que
 ainda nao ha consolidado. Falha de pasta ou de link nao interrompe a Suite.
 
 A Suite grava `abriu_suite` (app `suite`), `executou`, `encerrou`, `baixou`,
-`atualizou` e `desinstalou`. Ao fechar, e na abertura seguinte se ainda houver
-linha, sobe um arquivo novo `telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl`
-para `pasta`, com a sessao PnP WebLogin. Se o envio falha, as linhas ficam
-para a proxima vez.
+`atualizou` e `desinstalou`. **Sair** nao envia: o `telemetria.jsonl` fica na
+maquina. Na abertura seguinte, se ainda houver linha de antes, sobe um arquivo
+novo `telemetria-<usuario>-<YYYYMMDDTHHMMSS>.jsonl` para `pasta`. Logo depois
+da atualizacao automatica das 10:00, se houver linha local nao enviada, sobe
+o lote do mesmo jeito. Sucesso apaga so essas linhas. Falha, ou nenhuma linha,
+nao mexe no arquivo. O envio usa a sessao PnP WebLogin.
 
 A aba **Telemetria** fica logo depois de **Feedback**, com o mesmo acesso de
 `publish.users`. Os campos sao **Link** e **Pasta destino**. Nao ha formulario

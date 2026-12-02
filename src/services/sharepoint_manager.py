@@ -607,6 +607,31 @@ class PnPWebLoginSession:
             return SharePointResult(ok=True, message="Arquivo removido no SharePoint.")
         return SharePointResult(ok=False, message=str(ack.get("error") or "Falha ao excluir no SharePoint."))
 
+    def delete_file_in_folder(self, folder_url: str, name: str) -> SharePointResult:
+        raw = (folder_url or "").strip()
+        nome = (name or "").strip()
+        if not raw.lower().startswith(("http://", "https://")):
+            return SharePointResult(ok=False, message="Link da pasta ausente.")
+        if not nome or "/" in nome or "\\" in nome:
+            return SharePointResult(ok=False, message="Nome do lote ausente.")
+        try:
+            info = parsear_link_pasta_sharepoint(raw)
+        except ValueError as exc:
+            return SharePointResult(ok=False, message=str(exc))
+        base = str(info.get("caminho_sp") or "").strip("/")
+        caminho = f"{base}/{nome}" if base else nome
+        ack = self._send(
+            {
+                "op": "delete_path",
+                "site_url": str(info.get("site_url") or self.site_url),
+                "caminho_sp": caminho,
+                "nome_arquivo": nome,
+            }
+        )
+        if ack.get("ok"):
+            return SharePointResult(ok=True, message="Arquivo removido no SharePoint.")
+        return SharePointResult(ok=False, message=str(ack.get("error") or "Falha ao excluir no SharePoint."))
+
     def create_folder(self, parent_info: dict[str, Any], name: str) -> SharePointResult:
         nome = (name or "").strip()
         if not nome:

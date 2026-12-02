@@ -86,6 +86,7 @@ from services.feedback import (
 )
 from services.telemetria import (
     TelemetriaCatalogState,
+    has_unsent_telemetry,
     note_open_mark,
     record_event,
     send_pending,
@@ -417,9 +418,17 @@ class SuiteApp:
         except Exception:
             pass
 
+    def _flush_telemetry_after_auto_check(self) -> None:
+        """Depois da checagem das 10:00. Sem linhas locais, nao chama a rede."""
+        try:
+            if not has_unsent_telemetry():
+                return
+            send_pending(self._telemetry_folder_url())
+        except Exception:
+            pass
+
     def _quit_app(self) -> None:
         self._exiting = True
-        self._flush_telemetry()
         if self._tray is not None:
             self._tray.stop()
         try:
@@ -570,6 +579,9 @@ class SuiteApp:
             if initial:
                 self._flush_telemetry_on_open()
             raise
+        finally:
+            if automatic:
+                self._flush_telemetry_after_auto_check()
 
     def _finish_catalog_sync(self, *, show_notice: bool, automatic: bool) -> None:
         if automatic and self._auto_check_day:

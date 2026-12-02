@@ -33,6 +33,8 @@ from services.telemetria import (
     remote_filename,
     save_telemetria_pointer,
     send_pending,
+    has_unsent_telemetry,
+    remote_matches_consolidated,
     telemetry_folder_url,
     telemetry_path,
     telemetry_usuario,
@@ -253,6 +255,22 @@ class LoteTests(unittest.TestCase):
             self.assertEqual(status, "local")
             self.assertEqual(chamadas, [])
             self.assertEqual(path.read_bytes(), antes)
+
+    def test_sem_linha_nao_ha_lote_para_enviar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telemetria.jsonl"
+            self.assertFalse(has_unsent_telemetry(path))
+            path.write_text("nao e json\n", encoding="utf-8")
+            self.assertFalse(has_unsent_telemetry(path))
+            path.unlink()
+            self._duas(path)
+            self.assertTrue(has_unsent_telemetry(path))
+
+    def test_conferencia_exige_as_mesmas_linhas(self) -> None:
+        eventos = [{"usuario": "maria", "acao": "abriu_suite", "app": "suite", "versao": "1", "quando": "2026-11-03 15:04:05"}]
+        self.assertTrue(remote_matches_consolidated(consolidated_document(eventos), eventos))
+        self.assertFalse(remote_matches_consolidated("[]", eventos))
+        self.assertFalse(remote_matches_consolidated("", eventos))
 
     def test_abertura_envia_so_o_prefixo_anterior(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -775,6 +793,13 @@ class AbaTests(unittest.TestCase):
             enviado["catalogo"] = data
             return True, "", parse_catalog_dict(data)
 
+        def read_remote() -> tuple[str, str]:
+            return enviado["body"], ""
+
+        def delete_names(names: list[str]) -> tuple[bool, str]:
+            enviado["apagados"] = list(names)
+            return True, ""
+
         resultado = consolidate_telemetria(
             folder_url=PASTA,
             file_url=UNIQUE,
@@ -785,6 +810,8 @@ class AbaTests(unittest.TestCase):
             upload_file=upload_file,
             fetch_catalog=lambda: (json.dumps(catalogo), ""),
             upload_catalog=upload_catalog,
+            read_remote=read_remote,
+            delete_names=delete_names,
         )
         self.assertTrue(resultado.ok)
         self.assertEqual(resultado.versao, "3")
@@ -795,10 +822,65 @@ class AbaTests(unittest.TestCase):
         self.assertEqual(enviado["catalogo"]["telemetria"]["pasta"], PASTA)
         self.assertEqual(enviado["catalogo"]["telemetria"]["versao"], "3")
         self.assertNotIn(".jsonl", enviado["body"])
+        self.assertEqual(enviado["apagados"], ["a.jsonl", "b.jsonl"])
+
+    def test_consolidar_nao_apaga_se_a_gravacao_falha(self) -> None:
+        def read_remote() -> tuple[str, str]:
+            raise AssertionError("nao confere")
+
+        def delete_names(_names: list[str]) -> tuple[bool, str]:
+            raise AssertionError("nao apaga")
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: (["a.jsonl"], ""),
+            download_name=lambda _name: (
+                b'{"usuario":"maria","acao":"abriu_suite","app":"suite","versao":"1","quando":"2026-11-03 15:04:05"}\n',
+                "",
+            ),
+            upload_file=lambda _body: (False, "Nao foi possivel gravar telemetria.json."),
+            fetch_catalog=lambda: ("{}", ""),
+            upload_catalog=lambda data: (True, "", None),
+            read_remote=read_remote,
+            delete_names=delete_names,
+        )
+        self.assertFalse(resultado.ok)
+        self.assertIn("gravar", resultado.message.lower())
+
+    def test_consolidar_nao_apaga_se_a_conferencia_falha(self) -> None:
+        def delete_names(_names: list[str]) -> tuple[bool, str]:
+            raise AssertionError("nao apaga")
+
+        def upload_catalog(_data: dict):
+            raise AssertionError("nao sobe a versao")
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: (["a.jsonl"], ""),
+            download_name=lambda _name: (
+                b'{"usuario":"maria","acao":"abriu_suite","app":"suite","versao":"1","quando":"2026-11-03 15:04:05"}\n',
+                "",
+            ),
+            upload_file=lambda _body: (True, ""),
+            fetch_catalog=lambda: ("{}", ""),
+            upload_catalog=upload_catalog,
+            read_remote=lambda: ("[]", ""),
+            delete_names=delete_names,
+        )
+        self.assertFalse(resultado.ok)
+        self.assertIn("confere", resultado.message.lower())
 
     def test_consolidar_nao_grava_se_a_pasta_falha(self) -> None:
         def upload_file(_body: str) -> tuple[bool, str]:
             raise AssertionError("nao grava o arquivo")
+
+        def read_remote() -> tuple[str, str]:
+            raise AssertionError("nao confere")
+
+        def delete_names(_names: list[str]) -> tuple[bool, str]:
+            raise AssertionError("nao apaga")
 
         resultado = consolidate_telemetria(
             folder_url=PASTA,
@@ -808,6 +890,8 @@ class AbaTests(unittest.TestCase):
             upload_file=upload_file,
             fetch_catalog=lambda: ("{}", ""),
             upload_catalog=lambda data: (True, "", None),
+            read_remote=read_remote,
+            delete_names=delete_names,
         )
         self.assertFalse(resultado.ok)
         self.assertIn("pasta", resultado.message.lower())
