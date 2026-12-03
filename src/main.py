@@ -1,6 +1,7 @@
 """SuiteApps - hub de aplicativos internos (frontend em Flet)."""
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -117,7 +118,7 @@ from services.sharepoint_manager import baixar_do_sharepoint
 from services.storage import Storage
 from services.tutorial import form_videos_from_catalog, video_row, with_video_part
 from services.url_launch import open_https_url
-from services.tray import TrayController
+from services.tray import TrayController, raise_main_window
 from services.windows_identity import current_windows_login, user_can_publish
 from services.windows_startup import set_start_with_windows, supported as startup_supported
 from ui.app_detail_view import AppDetailView
@@ -279,6 +280,7 @@ class SuiteApp:
         self.page.window.height = 760
         self.page.window.min_width = 900
         self.page.window.min_height = 600
+        self.page.window.maximized = True
         self.page.bgcolor = config.COLOR_BG
         self.page.theme_mode = ft.ThemeMode.DARK
         self.page.theme = ft.Theme(color_scheme_seed=config.COLOR_PRIMARY)
@@ -323,8 +325,20 @@ class SuiteApp:
             pass
         self.page.window.prevent_close = True
         self.page.window.on_event = self._on_window_event
+        await self._present_maximized_in_front()
+
+    async def _present_maximized_in_front(self) -> None:
+        """Maximiza e traz para a frente. Usado na abertura e ao voltar da bandeja."""
         try:
+            self._apply_shown_maximized()
             self.page.update()
+            await self.page.window.to_front()
+        except Exception:
+            pass
+        self._raise_shown_window()
+        try:
+            # O update do Flet aplica o show depois; a segunda subida cobre essa corrida.
+            self.page.run_task(self._raise_shown_window_later)
         except Exception:
             pass
 
@@ -332,9 +346,18 @@ class SuiteApp:
         if self._exiting:
             return
         kind = _window_event_name(e)
+        if kind == "MAXIMIZE":
+            self.page.window.maximized = True
+            return
+        if kind == "UNMAXIMIZE":
+            # O proximo update reenvia maximized. Sem isso, restaurar maximiza de novo.
+            self.page.window.maximized = False
+            return
         if kind == "CLOSE":
             self._hide_to_tray()
         elif kind == "MINIMIZE":
+            # Janela minimizada nao esta maximizada. Limpar evita um maximize no update.
+            self.page.window.maximized = False
             self._minimize_window()
         elif kind == "FOCUS":
             self._recheck_running_on_focus()
@@ -362,31 +385,49 @@ class SuiteApp:
         except Exception:
             pass
 
+    def _apply_shown_maximized(self) -> None:
+        """Mostra a janela maximizada. Nao altera minimizar nem fechar para a bandeja."""
+        window = self.page.window
+        reveal = (not window.visible) or bool(window.minimized)
+        window.visible = True
+        window.skip_task_bar = False
+        window.prevent_close = True
+        window.minimized = False
+        # Flag preso em True nao gera diff: o Flet nao chama maximize. Solta e reaplica.
+        if reveal and getattr(window, "maximized", False):
+            window.maximized = False
+            self.page.update()
+        window.maximized = True
+
     def _show_from_tray(self) -> None:
         try:
             self.page.run_task(self._show_from_tray_async)
         except Exception:
             try:
-                self.page.window.visible = True
-                self.page.window.skip_task_bar = False
-                self.page.window.minimized = False
-                self.page.window.prevent_close = True
+                self._apply_shown_maximized()
                 self.page.update()
             except Exception:
                 pass
+            self._raise_shown_window()
             self._recheck_running_on_focus()
 
     async def _show_from_tray_async(self) -> None:
+        await self._present_maximized_in_front()
+        self._recheck_running_on_focus()
+
+    def _raise_shown_window(self) -> None:
+        """Depois de maximizar, coloca a janela na frente das outras."""
         try:
-            self.page.window.visible = True
-            self.page.window.skip_task_bar = False
-            self.page.window.minimized = False
-            self.page.window.prevent_close = True
-            self.page.update()
-            await self.page.window.to_front()
+            raise_main_window(config.APP_NAME)
         except Exception:
             pass
-        self._recheck_running_on_focus()
+
+    async def _raise_shown_window_later(self) -> None:
+        await asyncio.sleep(0.2)
+        window = self.page.window
+        if self._exiting or not window.visible or window.minimized:
+            return
+        self._raise_shown_window()
 
     def _record_suite_open(self) -> None:
         """Grava abriu_suite. O envio das linhas antigas espera o catalogo."""
