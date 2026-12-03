@@ -111,9 +111,10 @@ $PackArgs = @(
 # status pelo nome de cada arquivo extraido.
 # pack_with_boot_splash.py desliga always_on_top. A janela sobe na frente
 # uma vez e depois outra janela pode cobri-la. O splash segue ate o Flet.
-# A imagem e a entrada do --splash. O flet pack --yes apaga build e dist
-# antes de o PyInstaller abrir o arquivo, entao o PNG fica fora das duas.
-$SplashDir = Join-Path $Root "splash-input"
+# A imagem e a entrada do --splash e fica em assets\branding. O flet pack
+# --yes apaga build e dist antes de o PyInstaller abrir o arquivo, entao
+# o PNG fica fora das duas.
+$SplashDir = Join-Path $Root "assets\branding"
 New-Item -ItemType Directory -Force -Path $SplashDir | Out-Null
 $Splash = Join-Path $SplashDir "boot_splash.png"
 $MakeSplash = Join-Path $PSScriptRoot "make_boot_splash.py"

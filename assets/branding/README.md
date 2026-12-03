@@ -19,11 +19,12 @@ producao ficam no `.gitignore`.
 | `hero.png` | `hero.example.png` | Banner da **tela inicial** (centro) | **2220 x 1140** (proporcao ~1,95:1) |
 | `window_icon.png` | `window_icon.example.png` | Base do icone da janela | **256 x 256**, 1:1 |
 
-O splash do bootloader nao fica nesta pasta. O `.\scripts\build_exe.ps1`
-gera `splash-input/boot_splash.png` a partir do `settings.json` do pack: texto
-`app.name` + " esta abrindo.", fundo `theme.bg`, texto `theme.text`.
+O `.\scripts\build_exe.ps1` gera `assets/branding/boot_splash.png` a partir
+do `settings.json` do pack e passa esse caminho no `--splash`. O texto e
+`app.name` + " esta abrindo.", o fundo e `theme.bg` e o texto e `theme.text`.
 O `flet pack --yes` apaga `build/` e `dist/` antes de o PyInstaller abrir
-a imagem, por isso o PNG fica fora dessas pastas.
+a imagem, por isso o PNG fica nesta pasta. O arquivo gerado entra no
+`.gitignore`.
 
 DPI: 72 (padrao de tela). O que importa e o tamanho em **pixels**.
 

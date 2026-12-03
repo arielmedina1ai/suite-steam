@@ -209,13 +209,15 @@ class BootSplashTests(unittest.TestCase):
         script = (ROOT / "scripts" / "build_exe.ps1").read_text(encoding="utf-8")
         image = _splash_png_from_build_script(script, ROOT)
         _assert_outside_build_and_dist(image, ROOT)
-        self.assertEqual(image.name, "boot_splash.png")
+        self.assertEqual(
+            image.relative_to(ROOT).parts,
+            ("assets", "branding", "boot_splash.png"),
+        )
         self.assertIn("& $Python $MakeSplash $SettingsPath $Splash", script)
         self.assertIn("--pyinstaller-build-args=--splash=$Splash", script)
         self.assertNotRegex(script, r"--splash=(?:build|dist)[\\/]")
 
         documented = (
-            ROOT / "scripts" / "build_exe.ps1",
             MAKE_SCRIPT,
             ROOT / "README.md",
             ROOT / "assets" / "branding" / "README.md",
@@ -223,10 +225,18 @@ class BootSplashTests(unittest.TestCase):
         )
         for path in documented:
             text = path.read_text(encoding="utf-8")
-            for mention in re.findall(r"[A-Za-z0-9_.\\/-]*boot_splash\.png", text):
-                parts = {part.casefold() for part in _path_parts(mention)}
-                self.assertNotIn("build", parts, f"{path.name}: {mention}")
-                self.assertNotIn("dist", parts, f"{path.name}: {mention}")
+            mentions = re.findall(r"[A-Za-z0-9_.\\/-]*boot_splash\.png", text)
+            self.assertTrue(mentions, path.name)
+            for mention in mentions:
+                parts = _path_parts(mention)
+                folded = {part.casefold() for part in parts}
+                self.assertNotIn("build", folded, f"{path.name}: {mention}")
+                self.assertNotIn("dist", folded, f"{path.name}: {mention}")
+                self.assertEqual(
+                    parts[-3:],
+                    ("assets", "branding", "boot_splash.png"),
+                    f"{path.name}: {mention}",
+                )
 
     def test_pack_turns_off_always_on_top_and_keeps_the_rest(self) -> None:
         captured: dict = {}

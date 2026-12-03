@@ -2,7 +2,7 @@
 
 Uso (na raiz do repo, Pillow instalado):
 
-    python scripts/make_boot_splash.py settings.json splash-input/boot_splash.png
+    python scripts/make_boot_splash.py settings.json assets/branding/boot_splash.png
 
 O ``.\\scripts\\build_exe.ps1`` chama este script com o mesmo settings.json
 que embute no .exe. O bootloader mostra o bitmap antes do Python.

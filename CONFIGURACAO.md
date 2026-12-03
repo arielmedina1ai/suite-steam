@@ -621,7 +621,7 @@ No pack, o bootloader recebe um PNG gerado desse `settings.json`. O texto e
 `theme.text` (as mesmas cores do app). A imagem entra na frente so na abertura;
 outra janela pode cobri-la se o usuario clicar nela. O splash fecha quando a
 janela do Flet fica pronta, nao antes. O PNG de entrada fica em
-`splash-input\boot_splash.png`, fora de `build\` e `dist\`: o `flet pack --yes`
+`assets\branding\boot_splash.png`, fora de `build\` e `dist\`: o `flet pack --yes`
 apaga essas pastas antes de o PyInstaller abrir a imagem.
 
 | Item | Onde fica |
@@ -644,4 +644,4 @@ sobre o embutido (util para suporte; nao e o fluxo normal).
 - Links/tokens internos no codigo
 - Catalogo real ou dados sensiveis no GitHub
 - `dist/` / `build/` (artefatos do `flet pack`)
-- `splash-input/` (PNG de entrada do splash; o pack apaga `build/` e `dist/`)
+- `assets/branding/boot_splash.png` (PNG gerado para o splash; fora de `build/` e `dist/`)

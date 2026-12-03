@@ -25,6 +25,7 @@ assets/branding/logo.png
 assets/branding/hero.png
 assets/branding/window_icon.png
 assets/branding/window_icon.ico
+assets/branding/boot_splash.png
 
 # IDE / OS
 .vscode/
@@ -39,8 +40,4 @@ storage/
 *.spec
 generated-*.ico
 build_date.txt
-
-# PNG de entrada do --splash. O flet pack --yes apaga build/ e dist/
-# antes de o PyInstaller abrir a imagem, entao ela nao fica nessas pastas.
-splash-input/
 
