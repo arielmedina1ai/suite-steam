@@ -107,6 +107,8 @@ Empacota com `flet pack` (PyInstaller). Na raiz do repo, com o venv ativo:
 
 Artefato: `dist\{app.exe_name}.exe` lido do `settings.json` pelo `.\scripts\build_exe.ps1` (`flet pack --name`). Janela e nome no programa: `app.name`. Default so se o campo estiver vazio: `SuiteApps`.
 
+O `.exe` mostra `assets/branding/splash.png` no bootloader, antes do Python, com o texto "A Suite esta abrindo". Esse splash fecha quando a janela do Flet fica pronta. Em desenvolvimento o modulo `pyi_splash` nao e importado.
+
 Fluxo do desenvolvedor:
 
 1. Edite `settings.json` (nome, empresa, exe_name, data_dir, URL do catalogo, textos, cores, versao) **antes** do pack.
@@ -137,5 +139,6 @@ flet pack src\main.py `
   --pyinstaller-build-args=--collect-all=pystray `
   --pyinstaller-build-args=--collect-all=flet_video `
   --pyinstaller-build-args=--collect-all=tzdata `
+  --pyinstaller-build-args=--splash=assets\branding\splash.png `
   --yes
 ```

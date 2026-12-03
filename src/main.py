@@ -11,14 +11,27 @@ from datetime import datetime
 from pathlib import Path
 
 import config
+from services.boot_splash import close_boot_splash
 from services.single_instance import HubInstance
+
+
+def _leave_if_hub_already_running(hub: HubInstance) -> None:
+    """Segunda instancia pede a janela da primeira e nao abre outra.
+
+    O splash do bootloader ja esta na tela. Fecha antes de sair, porque
+    esta abertura nao chega a criar a janela do Flet.
+    """
+    if hub.acquire():
+        return
+    hub.notify_restore()
+    close_boot_splash()
+    raise SystemExit(0)
+
 
 _hub_instance: HubInstance | None = None
 if __name__ == "__main__":
     _hub_instance = HubInstance()
-    if not _hub_instance.acquire():
-        _hub_instance.notify_restore()
-        raise SystemExit(0)
+    _leave_if_hub_already_running(_hub_instance)
 
 import flet as ft
 from catalog import SharePointCatalogProvider
@@ -316,16 +329,21 @@ class SuiteApp:
             try:
                 self.page.run_task(self._reapply_prevent_close)
             except Exception:
-                pass
+                close_boot_splash()
 
     async def _reapply_prevent_close(self) -> None:
         try:
-            await self.page.window.wait_until_ready_to_show()
-        except Exception:
-            pass
-        self.page.window.prevent_close = True
-        self.page.window.on_event = self._on_window_event
-        await self._present_maximized_in_front()
+            try:
+                await self.page.window.wait_until_ready_to_show()
+            except Exception:
+                pass
+            self.page.window.prevent_close = True
+            self.page.window.on_event = self._on_window_event
+            await self._present_maximized_in_front()
+        finally:
+            # A janela ja foi pedida. O splash do bootloader fica por cima
+            # ate aqui, e some quando o Flet esta pronto para aparecer.
+            close_boot_splash()
 
     async def _present_maximized_in_front(self) -> None:
         """Maximiza e traz para a frente. Usado na abertura e ao voltar da bandeja."""

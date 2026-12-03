@@ -616,6 +616,10 @@ O **desenvolvedor** edita `settings.json` e gera o pack. O arquivo e embutido no
 # 2. distribua dist\{exe_name}.exe
 ```
 
+O bootloader mostra `assets/branding/splash.png` (texto "A Suite esta abrindo")
+assim que o `.exe` abre, antes do Python, e o splash fecha quando a janela do
+Flet fica pronta.
+
 | Item | Onde fica |
 |------|-----------|
 | `{exe_name}.exe` | `dist\` (nome = `app.exe_name`) |

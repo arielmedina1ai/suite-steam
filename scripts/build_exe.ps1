@@ -105,6 +105,16 @@ $PackArgs = @(
     "--yes"
 )
 
+# Splash do PyInstaller: o bootloader pinta assets/branding/splash.png
+# assim que o .exe abre, antes do Python. A frase "A Suite esta abrindo"
+# esta no bitmap. text_pos fica desligado de proposito: no onefile o
+# bootloader troca esse status pelo nome de cada arquivo extraido.
+$Splash = Join-Path $Root "assets\branding\splash.png"
+if (-not (Test-Path -LiteralPath $Splash)) {
+    throw "Splash do bootloader nao encontrado: $Splash. Rode: python scripts/make_boot_splash.py"
+}
+$PackArgs += @("--pyinstaller-build-args=--splash=$Splash")
+
 if ($CompanyName) {
     $PackArgs += @("--company-name", $CompanyName)
 }
