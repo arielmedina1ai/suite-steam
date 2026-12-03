@@ -12,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -96,10 +96,13 @@ class WindowEventTests(unittest.TestCase):
         page.window.wait_until_ready_to_show = _ready
         page.window.to_front = _to_front
         page.run_task = lambda fn: calls.append(fn)
-        with patch("main.raise_main_window") as raised:
+        with patch("main.raise_main_window") as raised, patch(
+            "main.close_opening_notice",
+            side_effect=lambda: calls.append("close"),
+        ):
             asyncio.run(SuiteApp._reapply_prevent_close(app))
-        self.assertEqual(calls[:2], ["ready", "front"])
-        self.assertEqual(calls[2].__func__, SuiteApp._raise_shown_window_later)
+        self.assertEqual(calls[:3], ["ready", "close", "front"])
+        self.assertEqual(calls[3].__func__, SuiteApp._raise_shown_window_later)
         self.assertTrue(page.window.maximized)
         self.assertTrue(page.window.prevent_close)
         self.assertEqual(page.window.on_event.__func__, SuiteApp._on_window_event)
@@ -121,6 +124,41 @@ class WindowEventTests(unittest.TestCase):
         self.assertEqual(page.window.height, 760)
         self.assertEqual(page.window.min_width, 900)
         self.assertEqual(page.window.min_height, 600)
+
+    def test_windows_setup_keeps_the_notice_until_the_window_is_ready(self) -> None:
+        page = _Page()
+        page.run_task = lambda fn: page.threads.append(fn)
+        app = SuiteApp.__new__(SuiteApp)
+        app.page = page
+        app.can_publish = False
+        app.root_row = object()
+        with patch("main.sys.platform", "win32"), patch(
+            "main.config.resolve_window_icon", return_value=None
+        ), patch("main.TrayController", return_value=MagicMock()), patch(
+            "main.close_opening_notice"
+        ) as close:
+            SuiteApp._setup_page(app)
+        close.assert_not_called()
+        self.assertEqual(page.threads[0].__func__, SuiteApp._reapply_prevent_close)
+
+    def test_setup_closes_the_notice_when_the_window_task_cannot_start(self) -> None:
+        page = _Page()
+        app = SuiteApp.__new__(SuiteApp)
+        app.page = page
+        app.can_publish = False
+        app.root_row = object()
+
+        def boom(_fn):
+            raise RuntimeError("sem loop")
+
+        page.run_task = boom
+        with patch("main.sys.platform", "win32"), patch(
+            "main.config.resolve_window_icon", return_value=None
+        ), patch("main.TrayController", return_value=MagicMock()), patch(
+            "main.close_opening_notice"
+        ) as close:
+            SuiteApp._setup_page(app)
+        close.assert_called_once()
 
     def test_unmaximize_keeps_the_restored_flag(self) -> None:
         app, page = self._app()

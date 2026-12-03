@@ -14,11 +14,25 @@ import config
 from services.single_instance import HubInstance
 
 _hub_instance: HubInstance | None = None
-if __name__ == "__main__":
+
+
+def prepare_primary_instance() -> None:
+    """Fica com a instancia. A segunda so pede a janela ja aberta.
+
+    A primeira mostra o aviso nativo agora, antes de importar o Flet.
+    """
+    global _hub_instance
     _hub_instance = HubInstance()
     if not _hub_instance.acquire():
         _hub_instance.notify_restore()
         raise SystemExit(0)
+    from services.opening_notice import show_opening_notice
+
+    show_opening_notice()
+
+
+if __name__ == "__main__":
+    prepare_primary_instance()
 
 import flet as ft
 from catalog import SharePointCatalogProvider
@@ -121,6 +135,7 @@ from services.url_launch import open_https_url
 from services.tray import TrayController, raise_main_window
 from services.windows_identity import current_windows_login, user_can_publish
 from services.windows_startup import set_start_with_windows, supported as startup_supported
+from services.opening_notice import close_opening_notice
 from ui.app_detail_view import AppDetailView
 from ui.components import build_sidebar
 from ui.feedback_view import FeedbackView
@@ -316,13 +331,14 @@ class SuiteApp:
             try:
                 self.page.run_task(self._reapply_prevent_close)
             except Exception:
-                pass
+                close_opening_notice()
 
     async def _reapply_prevent_close(self) -> None:
         try:
             await self.page.window.wait_until_ready_to_show()
         except Exception:
             pass
+        close_opening_notice()
         self.page.window.prevent_close = True
         self.page.window.on_event = self._on_window_event
         await self._present_maximized_in_front()
@@ -3923,9 +3939,14 @@ def main(page: ft.Page) -> None:
         _hub_instance.watch_restore(app._show_from_tray)
 
 
+def _finish_process() -> None:
+    close_opening_notice()
+    if _hub_instance is not None:
+        _hub_instance.release()
+
+
 if __name__ == "__main__":
     try:
         ft.run(main, assets_dir=str(config.ASSETS_DIR))
     finally:
-        if _hub_instance is not None:
-            _hub_instance.release()
+        _finish_process()
