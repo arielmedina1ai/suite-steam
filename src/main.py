@@ -1,6 +1,7 @@
 """SuiteApps - hub de aplicativos internos (frontend em Flet)."""
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -117,7 +118,7 @@ from services.sharepoint_manager import baixar_do_sharepoint
 from services.storage import Storage
 from services.tutorial import form_videos_from_catalog, video_row, with_video_part
 from services.url_launch import open_https_url
-from services.tray import TrayController
+from services.tray import TrayController, raise_main_window
 from services.windows_identity import current_windows_login, user_can_publish
 from services.windows_startup import set_start_with_windows, supported as startup_supported
 from ui.app_detail_view import AppDetailView
@@ -396,6 +397,7 @@ class SuiteApp:
                 self.page.update()
             except Exception:
                 pass
+            self._raise_shown_window()
             self._recheck_running_on_focus()
 
     async def _show_from_tray_async(self) -> None:
@@ -405,7 +407,27 @@ class SuiteApp:
             await self.page.window.to_front()
         except Exception:
             pass
+        self._raise_shown_window()
+        try:
+            # O update do Flet aplica o show depois; a segunda subida cobre essa corrida.
+            self.page.run_task(self._raise_shown_window_later)
+        except Exception:
+            pass
         self._recheck_running_on_focus()
+
+    def _raise_shown_window(self) -> None:
+        """Depois de maximizar, coloca a janela na frente das outras."""
+        try:
+            raise_main_window(config.APP_NAME)
+        except Exception:
+            pass
+
+    async def _raise_shown_window_later(self) -> None:
+        await asyncio.sleep(0.2)
+        window = self.page.window
+        if self._exiting or not window.visible or window.minimized:
+            return
+        self._raise_shown_window()
 
     def _record_suite_open(self) -> None:
         """Grava abriu_suite. O envio das linhas antigas espera o catalogo."""

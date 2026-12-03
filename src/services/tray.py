@@ -459,3 +459,116 @@ def _load_tray_image(Image):
         except Exception:
             continue
     return Image.new("RGBA", (32, 32), (0, 133, 66, 255))
+
+
+_SW_SHOWMAXIMIZED = 3
+_HWND_TOPMOST = -1
+_HWND_NOTOPMOST = -2
+_SWP_NOMOVE = 0x0002
+_SWP_NOSIZE = 0x0001
+_SWP_SHOWWINDOW = 0x0040
+
+
+def force_window_front(user32, hwnd) -> None:
+    """Mostra a janela maximizada por cima das outras e pede o foco.
+
+    O clique na bandeja chega pelo explorer, entao SetForegroundWindow sozinho
+    falha. Topmost e solto em seguida para nao deixar a janela sempre na frente.
+    """
+    if not hwnd:
+        return
+    fg = user32.GetForegroundWindow()
+    target_thread = int(user32.GetWindowThreadProcessId(hwnd, None) or 0)
+    fg_thread = int(user32.GetWindowThreadProcessId(fg, None) or 0) if fg else 0
+    attached = False
+    if fg_thread and target_thread and fg_thread != target_thread:
+        attached = bool(user32.AttachThreadInput(fg_thread, target_thread, True))
+    flags = _SWP_NOMOVE | _SWP_NOSIZE | _SWP_SHOWWINDOW
+    try:
+        user32.ShowWindow(hwnd, _SW_SHOWMAXIMIZED)
+        user32.SetWindowPos(hwnd, _HWND_TOPMOST, 0, 0, 0, 0, flags)
+        user32.SetWindowPos(hwnd, _HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(fg_thread, target_thread, False)
+
+
+def raise_main_window(title: str) -> None:
+    """Acha a janela desta Suite e traz para a frente. So no Windows."""
+    if not sys.platform.startswith("win") or not title:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowW.restype = wintypes.HWND
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    kernel32.GetCurrentProcessId.restype = wintypes.DWORD
+
+    hwnd = _find_titled_hwnd(user32, kernel32, title)
+    force_window_front(user32, hwnd)
+
+
+def _find_titled_hwnd(user32, kernel32, title: str):
+    import ctypes
+    from ctypes import wintypes
+
+    pid = int(kernel32.GetCurrentProcessId())
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _enum(hwnd, _lparam):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if int(owner.value) != pid:
+            return True
+        length = int(user32.GetWindowTextLengthW(hwnd) or 0)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        if buf.value == title:
+            found.append(int(hwnd))
+            return False
+        return True
+
+    try:
+        user32.EnumWindows(_enum, 0)
+    except Exception:
+        found.clear()
+    if found:
+        return found[0]
+    try:
+        fallback = user32.FindWindowW(None, title)
+    except Exception:
+        return 0
+    value = getattr(fallback, "value", fallback)
+    return int(value or 0)
