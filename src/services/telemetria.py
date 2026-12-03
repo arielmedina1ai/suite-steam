@@ -431,6 +431,56 @@ def merge_jsonl_lines(chunks: list[bytes]) -> list[dict[str, Any]]:
     return events
 
 
+def _event_identity(item: dict[str, Any]) -> str:
+    return json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def merge_existing_events(
+    existing: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Mantem o que ja esta no arquivo e acrescenta so a linha nova."""
+    seen: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    for item in existing:
+        merged.append(item)
+        seen.add(_event_identity(item))
+    for item in incoming:
+        ident = _event_identity(item)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        merged.append(item)
+    return merged
+
+
+def parse_existing_events(text: str) -> tuple[list[dict[str, Any]], str]:
+    """Eventos do telemetria.json. Vazio e valido. Conteudo ilegivel e erro."""
+    raw = text or ""
+    stripped = raw.strip()
+    if not stripped:
+        return [], ""
+    if stripped.startswith("<"):
+        return [], "telemetria.json remoto invalido."
+    try:
+        data = json.loads(stripped)
+    except json.JSONDecodeError:
+        return [], "telemetria.json remoto invalido."
+    if isinstance(data, dict):
+        nested = data.get("eventos")
+        if not isinstance(nested, list):
+            return [], "telemetria.json remoto invalido."
+        data = nested
+    if not isinstance(data, list):
+        return [], "telemetria.json remoto invalido."
+    events: list[dict[str, Any]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            return [], "telemetria.json remoto invalido."
+        events.append(item)
+    return events, ""
+
+
 def consolidated_document(events: list[dict[str, Any]]) -> str:
     """Um JSON so, no formato do feedback.json. Nao e jsonl."""
     return json.dumps(events, indent=2, ensure_ascii=False) + "\n"
@@ -920,11 +970,13 @@ def consolidate_telemetria(
     upload_catalog: Callable[[dict[str, Any]], tuple[bool, str, Any]] | None = None,
     read_remote: Callable[[], tuple[str, str]] | None = None,
     delete_names: Callable[[list[str]], tuple[bool, str]] | None = None,
+    read_existing: Callable[[], tuple[str, str]] | None = None,
 ) -> ConsolidateResult:
-    """Baixa os .jsonl, grava telemetria.json e so entao apaga os lotes.
+    """Baixa o telemetria.json, junta os .jsonl sem repetir e so entao substitui.
 
     A exclusao espera a gravacao e a conferencia do arquivo remoto. Falha de
-    pasta, de link ou da conferencia devolve erro e nao apaga nada.
+    pasta, de leitura, de gravacao ou da conferencia devolve erro, nao apaga
+    os lotes e deixa o telemetria.json anterior intacto.
     """
     try:
         return _consolidate_telemetria(
@@ -938,6 +990,7 @@ def consolidate_telemetria(
             upload_catalog=upload_catalog,
             read_remote=read_remote,
             delete_names=delete_names,
+            read_existing=read_existing,
         )
     except Exception:
         return ConsolidateResult(ok=False, message="Nao foi possivel consolidar.")
@@ -960,6 +1013,7 @@ def _consolidate_telemetria(
     upload_catalog: Callable[[dict[str, Any]], tuple[bool, str, Any]] | None,
     read_remote: Callable[[], tuple[str, str]] | None,
     delete_names: Callable[[list[str]], tuple[bool, str]] | None,
+    read_existing: Callable[[], tuple[str, str]] | None,
 ) -> ConsolidateResult:
     from services.sharepoint_manager import parsear_link_pasta_sharepoint
 
@@ -1009,6 +1063,7 @@ def _consolidate_telemetria(
             upload_catalog=upload_catalog,
             read_remote=read_remote,
             delete_names=delete_names,
+            read_existing=read_existing,
             progress=progress,
         )
     return _consolidate_live(folder, file_link, target, progress)
@@ -1024,6 +1079,7 @@ def _finish_consolidated(
     read_remote: Callable[[], tuple[str, str]],
     delete_names: Callable[[list[str]], tuple[bool, str]],
     progress: Callable[[float, str], None] | None,
+    previous_body: str | None = None,
 ) -> ConsolidateResult:
     if not events:
         return ConsolidateResult(ok=False, message="Nenhum evento nos lotes.")
@@ -1035,6 +1091,17 @@ def _finish_consolidated(
     _report(progress, "Conferindo telemetria.json...")
     remote_text, remote_err = read_remote()
     if remote_err or not remote_matches_consolidated(remote_text, events):
+        if previous_body is not None:
+            _report(progress, "Restaurando telemetria.json...")
+            try:
+                restored, restore_message = upload_file(previous_body)
+            except Exception:
+                restored, restore_message = False, ""
+            if not restored:
+                return ConsolidateResult(
+                    ok=False,
+                    message=restore_message or "Nao foi possivel restaurar telemetria.json.",
+                )
         return ConsolidateResult(
             ok=False,
             message=remote_err or "O arquivo remoto nao confere com o consolidado.",
@@ -1087,6 +1154,7 @@ def _consolidate_with_hooks(
     upload_catalog: Callable[[dict[str, Any]], tuple[bool, str, Any]],
     read_remote: Callable[[], tuple[str, str]],
     delete_names: Callable[[list[str]], tuple[bool, str]],
+    read_existing: Callable[[], tuple[str, str]] | None,
     progress: Callable[[float, str], None] | None,
 ) -> ConsolidateResult:
     _report(progress, "Baixando lotes...")
@@ -1096,6 +1164,18 @@ def _consolidate_with_hooks(
     chosen = jsonl_names(list(names or []))
     if not chosen:
         return ConsolidateResult(ok=False, message="Nenhum lote .jsonl na pasta.")
+    previous_body: str | None = None
+    existing_events: list[dict[str, Any]] = []
+    if read_existing is not None:
+        _report(progress, "Baixando telemetria.json...")
+        existing_text, existing_err = read_existing()
+        if existing_err:
+            return ConsolidateResult(ok=False, message=existing_err)
+        existing_events, invalid = parse_existing_events(existing_text)
+        if invalid:
+            return ConsolidateResult(ok=False, message=invalid)
+        previous_body = existing_text
+    _report(progress, "Baixando lotes...")
     chunks: list[bytes] = []
     for name in chosen:
         blob, down_err = download_name(name)
@@ -1103,7 +1183,7 @@ def _consolidate_with_hooks(
             return ConsolidateResult(ok=False, message=down_err)
         chunks.append(blob)
     return _finish_consolidated(
-        merge_jsonl_lines(chunks),
+        merge_existing_events(existing_events, merge_jsonl_lines(chunks)),
         chosen,
         upload_file=upload_file,
         fetch_catalog=fetch_catalog,
@@ -1111,6 +1191,7 @@ def _consolidate_with_hooks(
         read_remote=read_remote,
         delete_names=delete_names,
         progress=progress,
+        previous_body=previous_body,
     )
 
 
@@ -1152,6 +1233,43 @@ def _consolidate_live(
         chosen = jsonl_names(list(listed.files or []))
         if not chosen:
             return ConsolidateResult(ok=False, message="Nenhum lote .jsonl na pasta.")
+
+        def baixar_arquivo(erro: str) -> tuple[str, str]:
+            folder = Path(tempfile.mkdtemp(prefix="suite-telemetria-confere-"))
+            dest = folder / "telemetria.json"
+            try:
+                downloaded = session.download(
+                    {
+                        "tipo": "unique_id",
+                        "site_url": target["site_url"],
+                        "unique_id": target["unique_id"],
+                    },
+                    str(folder),
+                    "telemetria.json",
+                )
+                path = getattr(downloaded, "path", None)
+                if not getattr(downloaded, "ok", False) or path is None or not Path(path).is_file():
+                    return "", erro
+                return Path(path).read_text(encoding="utf-8"), ""
+            except (OSError, UnicodeError):
+                return "", erro
+            finally:
+                try:
+                    if dest.is_file():
+                        dest.unlink()
+                    folder.rmdir()
+                except OSError:
+                    pass
+
+        _report(progress, "Baixando telemetria.json...")
+        existing_text, existing_err = baixar_arquivo("Nao foi possivel baixar telemetria.json.")
+        if existing_err:
+            return ConsolidateResult(ok=False, message=existing_err)
+        existing_events, invalid = parse_existing_events(existing_text)
+        if invalid:
+            return ConsolidateResult(ok=False, message=invalid)
+
+        _report(progress, "Baixando lotes...")
         folder_info = parsear_link_pasta_sharepoint(folder_url)
         base = str(folder_info.get("caminho_sp") or "").strip("/")
         site_url = str(folder_info.get("site_url") or "")
@@ -1207,31 +1325,7 @@ def _consolidate_live(
             return fetch_remote_catalog_text(session=session)
 
         def read_remote() -> tuple[str, str]:
-            folder = Path(tempfile.mkdtemp(prefix="suite-telemetria-confere-"))
-            dest = folder / "telemetria.json"
-            try:
-                downloaded = session.download(
-                    {
-                        "tipo": "unique_id",
-                        "site_url": target["site_url"],
-                        "unique_id": target["unique_id"],
-                    },
-                    str(folder),
-                    "telemetria.json",
-                )
-                path = getattr(downloaded, "path", None)
-                if not getattr(downloaded, "ok", False) or path is None or not Path(path).is_file():
-                    return "", "Nao foi possivel verificar telemetria.json."
-                return Path(path).read_text(encoding="utf-8"), ""
-            except OSError:
-                return "", "Nao foi possivel verificar telemetria.json."
-            finally:
-                try:
-                    if dest.is_file():
-                        dest.unlink()
-                    folder.rmdir()
-                except OSError:
-                    pass
+            return baixar_arquivo("Nao foi possivel verificar telemetria.json.")
 
         def remove_lots(names: list[str]) -> tuple[bool, str]:
             for name in names:
@@ -1249,7 +1343,7 @@ def _consolidate_live(
             return outcome.ok, outcome.message, outcome.catalog
 
         result = _finish_consolidated(
-            merge_jsonl_lines(chunks),
+            merge_existing_events(existing_events, merge_jsonl_lines(chunks)),
             chosen,
             upload_file=upload_body,
             fetch_catalog=fetch,
@@ -1257,6 +1351,7 @@ def _consolidate_live(
             read_remote=read_remote,
             delete_names=remove_lots,
             progress=progress,
+            previous_body=existing_text,
         )
         if result.ok and saved:
             result.fingerprint = str(getattr(saved[-1], "fingerprint", "") or "")
