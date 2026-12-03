@@ -35,6 +35,7 @@ suite-steam/
   catalog.example.json       # modelo do catalogo para publicar no SharePoint
   assets/branding/           # logo, hero e icone da janela (locais)
   CONFIGURACAO.md
+  launcher/suite_launcher.c  # janela nativa que abre antes do .exe da Suite
   scripts/
   src/
     main.py
@@ -64,7 +65,7 @@ Para gerar o `.exe`, apos o `pip install` (inclui `pyinstaller` e `flet-cli`):
 .\scripts\build_exe.ps1
 ```
 
-Veja a secao **Gerar .exe** abaixo.
+Veja a secao **Gerar .exe** abaixo. Para a janela que aparece na hora, antes da Suite, veja **Aviso na hora**.
 
 ## Configurando
 
@@ -138,4 +139,36 @@ flet pack src\main.py `
   --pyinstaller-build-args=--collect-all=flet_video `
   --pyinstaller-build-args=--collect-all=tzdata `
   --yes
+```
+
+## Aviso na hora (Windows)
+
+O `.exe` da Suite pode demorar ate a janela aparecer. O `SuiteLauncher.exe` e um programa nativo pequeno, separado desse `.exe`: abre uma janela na hora com o texto **A Suite esta abrindo** e so depois inicia o `.exe` atual da Suite. A janela do lancador fecha quando a janela da Suite fica visivel. Fechar o lancador no X nao cancela a Suite, que ja foi iniciada.
+
+Nao e o splash do PyInstaller. O `.\scripts\build_exe.ps1` nao muda.
+
+Na raiz do repo, no Windows, com `gcc` do MinGW-w64 ou com `cl` do Visual Studio no PATH:
+
+```powershell
+.\scripts\build_launcher.ps1
+```
+
+Artefato: `dist\SuiteLauncher.exe`. Deixe esse arquivo na mesma pasta do `.exe` da Suite (o `dist\{app.exe_name}.exe` gerado pelo `.\scripts\build_exe.ps1`) e abra o lancador. Se a pasta tiver mais de um outro `.exe`, passe o caminho. O nome real e o `app.exe_name` do `settings.json`; o exemplo usa o default:
+
+```powershell
+.\dist\SuiteLauncher.exe .\dist\SuiteApps.exe
+```
+
+O atalho de iniciar com o Windows continua apontando para o `.exe` da Suite. Quem quer a janela na hora abre o `SuiteLauncher.exe`.
+
+Equivalente manual, na raiz do repo (a pasta `dist` precisa existir):
+
+```powershell
+gcc -Os -s -mwindows -static -static-libgcc -ffunction-sections -fdata-sections -Wl,--gc-sections -o dist\SuiteLauncher.exe launcher\suite_launcher.c -luser32 -lgdi32 -lkernel32 -lshell32 -lversion
+```
+
+Com o Visual Studio, no prompt em que `cl` ja esta no PATH:
+
+```powershell
+cl /nologo /O1 /W4 /MT /Fe:dist\SuiteLauncher.exe launcher\suite_launcher.c /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF user32.lib gdi32.lib kernel32.lib shell32.lib version.lib
 ```
