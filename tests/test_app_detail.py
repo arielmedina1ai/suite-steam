@@ -425,14 +425,14 @@ class AppDetailPresentationTests(unittest.TestCase):
                 feedback_enabled=True,
             )
             running.build()
-            self.assertEqual(running.action_button.content, "Executar")
+            self.assertEqual(running.action_button.content, "Em execucao")
             self.assertTrue(running.action_button.disabled)
             self.assertTrue(running.uninstall_button.disabled)
             self.assertEqual(running.status_text.value, "Relatorio ja esta em execucao.")
             self.assertFalse(running.progress_strip.visible)
             self.assertEqual(
                 _visible_action_labels(running),
-                ["Executar", "Feedback", "Tutorial", "Desinstalar"],
+                ["Em execucao", "Feedback", "Tutorial", "Desinstalar"],
             )
 
             updating = AppDetailView(page, newer, storage, object(), this_app_running=True)
@@ -448,9 +448,10 @@ class AppDetailPresentationTests(unittest.TestCase):
                 "Em execucao. Atualizar versao encerra o processo, instala e reabre.",
             )
             self.assertFalse(updating.progress_strip.visible)
+            self.assertEqual(updating.action_button.content, "Em execucao")
             self.assertEqual(
                 _visible_action_labels(updating),
-                ["Atualizar versao", "Executar", "Desinstalar"],
+                ["Atualizar versao", "Em execucao", "Desinstalar"],
             )
             self.assertIs(updating.action_dock.controls[0], updating.progress_strip)
 
@@ -470,6 +471,85 @@ class AppDetailPresentationTests(unittest.TestCase):
         )
         self.assertIs(idle.actions.controls[0], idle.update_button)
         self.assertIs(idle.actions.controls[1], idle.action_button)
+
+    def test_running_button_states_the_app_is_already_running(self) -> None:
+        page = _Page()
+        app = AppInfo(
+            id="app",
+            nome="Relatorio",
+            versao="1.0.0",
+            tutorial_markdown_url="https://x/t.md",
+        )
+        started: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = self._installed(Path(tmp))
+            view = AppDetailView(
+                page,
+                app,
+                storage,
+                object(),
+                on_run=lambda item: started.append(item.id),
+                feedback_enabled=True,
+                this_app_running=True,
+            )
+            view.build()
+            view.action_button.on_click(None)
+            idle = AppDetailView(page, app, storage, object(), this_app_running=False)
+            idle.build()
+
+        self.assertEqual(started, [])
+        self.assertFalse(view.opening)
+        self.assertEqual(view.action_button.content, "Em execucao")
+        self.assertNotIn("Executar", view.action_button.content)
+        self.assertEqual(view.action_button.icon, ft.Icons.CIRCLE)
+        self.assertNotEqual(view.action_button.icon, ft.Icons.PLAY_ARROW)
+        self.assertTrue(view.action_button.disabled)
+        style = view.action_button.style
+        self.assertEqual(_state_value(style.icon_size, ft.ControlState.DEFAULT), 12)
+        self.assertEqual(
+            _state_value(style.bgcolor, ft.ControlState.DISABLED),
+            config.COLOR_PRIMARY_DARK,
+        )
+        self.assertEqual(
+            _state_value(style.bgcolor, ft.ControlState.HOVERED),
+            config.COLOR_PRIMARY_DARK,
+        )
+        self.assertEqual(
+            _state_value(style.color, ft.ControlState.DISABLED),
+            config.COLOR_ACCENT,
+        )
+        self.assertNotEqual(
+            _state_value(style.bgcolor, ft.ControlState.DEFAULT),
+            config.COLOR_PRIMARY,
+        )
+        self.assertEqual(_state_value(style.elevation, ft.ControlState.HOVERED), 0)
+        self.assertEqual(
+            _state_value(style.overlay_color, ft.ControlState.PRESSED),
+            "transparent",
+        )
+        self.assertFalse(style.enable_feedback)
+        self.assertEqual(
+            _state_value(style.mouse_cursor, ft.ControlState.HOVERED),
+            ft.MouseCursor.BASIC,
+        )
+        self.assertEqual(view.status_text.value, "Relatorio ja esta em execucao.")
+        self.assertFalse(view.update_button.visible)
+        self.assertFalse(view.feedback_button.disabled)
+        self.assertFalse(view.tutorial_button.disabled)
+        self.assertTrue(view.uninstall_button.disabled)
+        self.assertEqual(idle.action_button.content, "Executar")
+        self.assertEqual(idle.action_button.icon, ft.Icons.PLAY_ARROW)
+        self.assertFalse(idle.action_button.disabled)
+        self.assertEqual(idle.action_button.style.bgcolor, config.COLOR_PRIMARY)
+        self.assertEqual(idle.action_button.style.color, "white")
+
+
+def _state_value(value, state):
+    if isinstance(value, dict):
+        if state in value:
+            return value[state]
+        return value.get(ft.ControlState.DEFAULT)
+    return value
 
 
 def _visible_action_labels(view) -> list[str]:
