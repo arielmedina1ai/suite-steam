@@ -21,11 +21,48 @@ _BUSY_CAPTION = {
 # Texto escuro sobre COLOR_ACCENT, para o botao Abrindo continuar legivel.
 _OPENING_TEXT = "#142018"
 _UPDATE_LABEL = "Atualizar versao"
+# Estado, nao verbo. Sem acento, como o resto da interface.
+_RUNNING_LABEL = "Em execucao"
+_RUNNING_STATES = (
+    ft.ControlState.DEFAULT,
+    ft.ControlState.HOVERED,
+    ft.ControlState.FOCUSED,
+    ft.ControlState.PRESSED,
+    ft.ControlState.DISABLED,
+)
 
 
 def _primary_action_style() -> ft.ButtonStyle:
     """Mesmo preenchimento do Executar em repouso: fundo primario e texto branco."""
     return ft.ButtonStyle(bgcolor=config.COLOR_PRIMARY, color="white")
+
+
+def _running_action_style() -> ft.ButtonStyle:
+    """O app ja esta aberto: selo de status, nao um segundo Executar.
+
+    Fundo escuro e texto de destaque, sem elevacao, sem ripple e com
+    cursor basico. O botao fica desativado.
+    """
+    fill = config.COLOR_PRIMARY_DARK
+    ink = config.COLOR_ACCENT
+    return ft.ButtonStyle(
+        bgcolor={state: fill for state in _RUNNING_STATES},
+        color={state: ink for state in _RUNNING_STATES},
+        icon_color={state: ink for state in _RUNNING_STATES},
+        icon_size={state: 12 for state in _RUNNING_STATES},
+        overlay_color={
+            ft.ControlState.HOVERED: "transparent",
+            ft.ControlState.FOCUSED: "transparent",
+            ft.ControlState.PRESSED: "transparent",
+        },
+        elevation={state: 0 for state in _RUNNING_STATES},
+        enable_feedback=False,
+        mouse_cursor={
+            ft.ControlState.DEFAULT: ft.MouseCursor.BASIC,
+            ft.ControlState.HOVERED: ft.MouseCursor.BASIC,
+            ft.ControlState.DISABLED: ft.MouseCursor.BASIC,
+        },
+    )
 
 
 class AppDetailView:
@@ -288,15 +325,22 @@ class AppDetailView:
         this = self.this_app_running
         opening = bool(self.opening) and installed and not self.work_busy
         if installed:
-            self.action_button.icon = ft.Icons.PLAY_ARROW
             if opening:
+                self.action_button.icon = ft.Icons.PLAY_ARROW
                 self.action_button.content = "Abrindo..."
                 self.action_button.disabled = False
                 self.action_button.style = ft.ButtonStyle(
                     bgcolor=config.COLOR_ACCENT,
                     color=_OPENING_TEXT,
                 )
+            elif this and not self.work_busy:
+                # Ja rodando: o rotulo deixa de ser um verbo de acao.
+                self.action_button.icon = ft.Icons.CIRCLE
+                self.action_button.content = _RUNNING_LABEL
+                self.action_button.disabled = True
+                self.action_button.style = _running_action_style()
             else:
+                self.action_button.icon = ft.Icons.PLAY_ARROW
                 self.action_button.content = "Executar"
                 self.action_button.disabled = self.work_busy or this
                 self.action_button.style = _primary_action_style()
