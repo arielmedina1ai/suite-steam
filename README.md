@@ -107,7 +107,7 @@ Empacota com `flet pack` (PyInstaller). Na raiz do repo, com o venv ativo:
 
 Artefato: `dist\{app.exe_name}.exe` lido do `settings.json` pelo `.\scripts\build_exe.ps1` (`flet pack --name`). Janela e nome no programa: `app.name`. Default so se o campo estiver vazio: `SuiteApps`.
 
-No pack, o bootloader recebe um PNG gerado do `settings.json` embutido. O texto e `app.name` seguido de " esta abrindo." (exemplo: `SuiteApps esta abrindo.`). Fundo e texto usam `theme.bg` e `theme.text`. A imagem abre na frente e nao fica presa por cima: um clique em outra janela deixa essa janela na frente. O splash continua visivel ate a janela do Flet ficar pronta. Em desenvolvimento o modulo `pyi_splash` nao e importado.
+No pack, o bootloader recebe um PNG gerado do `settings.json` embutido. O texto e `app.name` seguido de " esta abrindo." (exemplo: `SuiteApps esta abrindo.`). Fundo e texto usam `theme.bg` e `theme.text`. A imagem abre na frente e nao fica presa por cima: um clique em outra janela deixa essa janela na frente. O splash continua visivel ate a janela do Flet ficar pronta. Em desenvolvimento o modulo `pyi_splash` nao e importado. O PNG de entrada fica em `splash-input\boot_splash.png`, fora de `build\` e `dist\`: o `flet pack --yes` apaga essas pastas antes de o PyInstaller abrir a imagem.
 
 Fluxo do desenvolvedor:
 
@@ -122,7 +122,7 @@ Equivalente manual (substitua pelos valores do seu `settings.json`):
 ```powershell
 # --name e --product-name saem de settings.json (app.exe_name / app.name)
 # O PNG do splash tambem sai desse settings.json (nome e cores do tema).
-python scripts\make_boot_splash.py settings.json build\boot_splash.png
+python scripts\make_boot_splash.py settings.json splash-input\boot_splash.png
 # O wrapper desliga always_on_top do splash. flet pack direto deixa o splash preso por cima.
 python scripts\pack_with_boot_splash.py pack src\main.py `
   --name <app.exe_name> `
@@ -142,6 +142,6 @@ python scripts\pack_with_boot_splash.py pack src\main.py `
   --pyinstaller-build-args=--collect-all=pystray `
   --pyinstaller-build-args=--collect-all=flet_video `
   --pyinstaller-build-args=--collect-all=tzdata `
-  --pyinstaller-build-args=--splash=build\boot_splash.png `
+  --pyinstaller-build-args=--splash=splash-input\boot_splash.png `
   --yes
 ```

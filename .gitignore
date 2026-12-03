@@ -40,3 +40,7 @@ storage/
 generated-*.ico
 build_date.txt
 
+# PNG de entrada do --splash. O flet pack --yes apaga build/ e dist/
+# antes de o PyInstaller abrir a imagem, entao ela nao fica nessas pastas.
+splash-input/
+
