@@ -824,6 +824,252 @@ class AbaTests(unittest.TestCase):
         self.assertNotIn(".jsonl", enviado["body"])
         self.assertEqual(enviado["apagados"], ["a.jsonl", "b.jsonl"])
 
+    def test_consolidar_mantem_linhas_antigas_e_acrescenta_as_novas(self) -> None:
+        antiga = {
+            "usuario": "joao",
+            "quando": "2026-11-01 09:00:00",
+            "acao": "abriu_suite",
+            "app": "suite",
+            "versao": "0.1.0",
+        }
+        repetida = {
+            "usuario": "maria",
+            "quando": "2026-11-03 15:04:05",
+            "acao": "abriu_suite",
+            "app": "suite",
+            "versao": "0.2.0",
+        }
+        nova = {
+            "usuario": "maria",
+            "quando": "2026-11-03 15:04:20",
+            "acao": "executou",
+            "app": "relatorio-producao",
+            "versao": "1.2.0",
+        }
+        remoto = consolidated_document([antiga, repetida])
+        linha_repetida = (
+            '{"acao":"abriu_suite","app":"suite","quando":"2026-11-03 15:04:05",'
+            '"usuario":"maria","versao":"0.2.0"}\n'
+        )
+        linha_nova = json.dumps(nova, ensure_ascii=False) + "\n"
+        enviado: dict = {}
+        ordem: list[str] = []
+        catalogo = {"telemetria": {"url": UNIQUE, "versao": "2", "pasta": PASTA}}
+
+        def read_existing() -> tuple[str, str]:
+            ordem.append("arquivo")
+            return remoto, ""
+
+        def download_name(name: str) -> tuple[bytes, str]:
+            ordem.append(name)
+            if name == "a.jsonl":
+                return (linha_repetida + linha_nova).encode("utf-8"), ""
+            return linha_repetida.encode("utf-8"), ""
+
+        def upload_file(body: str) -> tuple[bool, str]:
+            ordem.append("grava")
+            enviado["body"] = body
+            return True, ""
+
+        def upload_catalog(data: dict):
+            ordem.append("versao")
+            enviado["catalogo"] = data
+            return True, "", parse_catalog_dict(data)
+
+        def read_remote() -> tuple[str, str]:
+            ordem.append("confere")
+            return enviado["body"], ""
+
+        def delete_names(names: list[str]) -> tuple[bool, str]:
+            ordem.append("apaga")
+            enviado["apagados"] = list(names)
+            return True, ""
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: (["b.jsonl", "a.jsonl", "notas.txt"], ""),
+            download_name=download_name,
+            upload_file=upload_file,
+            fetch_catalog=lambda: (json.dumps(catalogo), ""),
+            upload_catalog=upload_catalog,
+            read_remote=read_remote,
+            delete_names=delete_names,
+            read_existing=read_existing,
+        )
+        self.assertTrue(resultado.ok)
+        self.assertEqual(resultado.versao, "3")
+        self.assertEqual(resultado.count, 3)
+        eventos = json.loads(enviado["body"])
+        self.assertEqual(
+            [(item["usuario"], item["acao"]) for item in eventos],
+            [
+                ("joao", "abriu_suite"),
+                ("maria", "abriu_suite"),
+                ("maria", "executou"),
+            ],
+        )
+        self.assertEqual(eventos[0], antiga)
+        self.assertEqual(eventos[1], repetida)
+        self.assertEqual(eventos[2], nova)
+        self.assertEqual(enviado["catalogo"]["telemetria"]["url"], UNIQUE)
+        self.assertEqual(enviado["catalogo"]["telemetria"]["pasta"], PASTA)
+        self.assertEqual(enviado["catalogo"]["telemetria"]["versao"], "3")
+        self.assertEqual(enviado["apagados"], ["a.jsonl", "b.jsonl"])
+        self.assertEqual(
+            ordem,
+            ["arquivo", "a.jsonl", "b.jsonl", "grava", "confere", "versao", "apaga"],
+        )
+
+    def test_consolidar_nao_grava_se_o_arquivo_remoto_falha(self) -> None:
+        def download_name(_name: str) -> tuple[bytes, str]:
+            raise AssertionError("nao baixa o lote")
+
+        def upload_file(_body: str) -> tuple[bool, str]:
+            raise AssertionError("nao grava")
+
+        def upload_catalog(_data: dict):
+            raise AssertionError("nao sobe a versao")
+
+        def read_remote() -> tuple[str, str]:
+            raise AssertionError("nao confere")
+
+        def delete_names(_names: list[str]) -> tuple[bool, str]:
+            raise AssertionError("nao apaga")
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: (["a.jsonl"], ""),
+            download_name=download_name,
+            upload_file=upload_file,
+            fetch_catalog=lambda: ("{}", ""),
+            upload_catalog=upload_catalog,
+            read_remote=read_remote,
+            delete_names=delete_names,
+            read_existing=lambda: ("", "Nao foi possivel baixar telemetria.json."),
+        )
+        self.assertFalse(resultado.ok)
+        self.assertIn("baixar", resultado.message.lower())
+
+    def test_consolidar_nao_substitui_arquivo_invalido(self) -> None:
+        def upload_file(_body: str) -> tuple[bool, str]:
+            raise AssertionError("nao grava")
+
+        def delete_names(_names: list[str]) -> tuple[bool, str]:
+            raise AssertionError("nao apaga")
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: (["a.jsonl"], ""),
+            download_name=lambda _name: (
+                b'{"usuario":"maria","acao":"abriu_suite","app":"suite","versao":"1","quando":"2026-11-03 15:04:05"}\n',
+                "",
+            ),
+            upload_file=upload_file,
+            fetch_catalog=lambda: ("{}", ""),
+            upload_catalog=lambda data: (True, "", None),
+            read_remote=lambda: ("", ""),
+            delete_names=delete_names,
+            read_existing=lambda: ("<html>negado</html>", ""),
+        )
+        self.assertFalse(resultado.ok)
+        self.assertIn("invalido", resultado.message.lower())
+
+    def test_consolidar_gravacao_falha_deixa_o_anterior(self) -> None:
+        anterior = consolidated_document(
+            [
+                {
+                    "usuario": "joao",
+                    "quando": "2026-11-01 09:00:00",
+                    "acao": "abriu_suite",
+                    "app": "suite",
+                    "versao": "0.1.0",
+                }
+            ]
+        )
+        gravados: list[str] = []
+
+        def upload_file(body: str) -> tuple[bool, str]:
+            gravados.append(body)
+            return False, "Nao foi possivel gravar telemetria.json."
+
+        def read_remote() -> tuple[str, str]:
+            raise AssertionError("nao confere")
+
+        def delete_names(_names: list[str]) -> tuple[bool, str]:
+            raise AssertionError("nao apaga")
+
+        def upload_catalog(_data: dict):
+            raise AssertionError("nao sobe a versao")
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: (["a.jsonl"], ""),
+            download_name=lambda _name: (
+                b'{"usuario":"maria","acao":"executou","app":"suite","versao":"1","quando":"2026-11-03 15:04:20"}\n',
+                "",
+            ),
+            upload_file=upload_file,
+            fetch_catalog=lambda: ("{}", ""),
+            upload_catalog=upload_catalog,
+            read_remote=read_remote,
+            delete_names=delete_names,
+            read_existing=lambda: (anterior, ""),
+        )
+        self.assertFalse(resultado.ok)
+        self.assertIn("gravar", resultado.message.lower())
+        self.assertEqual(len(gravados), 1)
+        eventos = json.loads(gravados[0])
+        self.assertEqual([item["usuario"] for item in eventos], ["joao", "maria"])
+
+    def test_consolidar_restaura_o_anterior_se_a_conferencia_falha(self) -> None:
+        anterior = consolidated_document(
+            [
+                {
+                    "usuario": "joao",
+                    "quando": "2026-11-01 09:00:00",
+                    "acao": "abriu_suite",
+                    "app": "suite",
+                    "versao": "0.1.0",
+                }
+            ]
+        )
+        gravados: list[str] = []
+
+        def upload_file(body: str) -> tuple[bool, str]:
+            gravados.append(body)
+            return True, ""
+
+        def delete_names(_names: list[str]) -> tuple[bool, str]:
+            raise AssertionError("nao apaga")
+
+        def upload_catalog(_data: dict):
+            raise AssertionError("nao sobe a versao")
+
+        resultado = consolidate_telemetria(
+            folder_url=PASTA,
+            file_url=UNIQUE,
+            list_names=lambda: (["a.jsonl"], ""),
+            download_name=lambda _name: (
+                b'{"usuario":"maria","acao":"executou","app":"suite","versao":"1","quando":"2026-11-03 15:04:20"}\n',
+                "",
+            ),
+            upload_file=upload_file,
+            fetch_catalog=lambda: ("{}", ""),
+            upload_catalog=upload_catalog,
+            read_remote=lambda: ("[]", ""),
+            delete_names=delete_names,
+            read_existing=lambda: (anterior, ""),
+        )
+        self.assertFalse(resultado.ok)
+        self.assertIn("confere", resultado.message.lower())
+        self.assertEqual(len(gravados), 2)
+        self.assertEqual([item["usuario"] for item in json.loads(gravados[0])], ["joao", "maria"])
+        self.assertEqual(gravados[-1], anterior)
+
     def test_consolidar_nao_apaga_se_a_gravacao_falha(self) -> None:
         def read_remote() -> tuple[str, str]:
             raise AssertionError("nao confere")
