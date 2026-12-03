@@ -616,6 +616,12 @@ O **desenvolvedor** edita `settings.json` e gera o pack. O arquivo e embutido no
 # 2. distribua dist\{exe_name}.exe
 ```
 
+No pack, o bootloader recebe um PNG gerado desse `settings.json`. O texto e
+`app.name` seguido de " esta abrindo." Fundo e texto usam `theme.bg` e
+`theme.text` (as mesmas cores do app). A imagem entra na frente so na abertura;
+outra janela pode cobri-la se o usuario clicar nela. O splash fecha quando a
+janela do Flet fica pronta, nao antes.
+
 | Item | Onde fica |
 |------|-----------|
 | `{exe_name}.exe` | `dist\` (nome = `app.exe_name`) |

@@ -19,6 +19,10 @@ producao ficam no `.gitignore`.
 | `hero.png` | `hero.example.png` | Banner da **tela inicial** (centro) | **2220 x 1140** (proporcao ~1,95:1) |
 | `window_icon.png` | `window_icon.example.png` | Base do icone da janela | **256 x 256**, 1:1 |
 
+O splash do bootloader nao fica nesta pasta. O `.\scripts\build_exe.ps1`
+gera `build/boot_splash.png` a partir do `settings.json` do pack: texto
+`app.name` + " esta abrindo.", fundo `theme.bg`, texto `theme.text`.
+
 DPI: 72 (padrao de tela). O que importa e o tamanho em **pixels**.
 
 ### Banner da home (`hero.png`)

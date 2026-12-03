@@ -12,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import flet as ft
 
 import config
-from main import SuiteApp, _ALREADY_RUNNING_ERROR
+from main import SuiteApp, _ALREADY_RUNNING_ERROR, _leave_if_hub_already_running
 from services.tray import force_window_front
 from services.runner import RunningApp
 
@@ -105,6 +105,80 @@ class WindowEventTests(unittest.TestCase):
         self.assertEqual(page.window.on_event.__func__, SuiteApp._on_window_event)
         self.assertEqual(page.updates, 1)
         raised.assert_called_once_with(config.APP_NAME)
+
+    def test_reapply_closes_the_boot_splash_after_the_window_is_ready(self) -> None:
+        app, page = self._app()
+        order: list[str] = []
+
+        async def _ready() -> None:
+            order.append("ready")
+
+        async def _to_front() -> None:
+            order.append("front")
+
+        page.window.wait_until_ready_to_show = _ready
+        page.window.to_front = _to_front
+        page.run_task = lambda fn: None
+        with patch("main.raise_main_window"), patch(
+            "main.close_boot_splash", side_effect=lambda: order.append("splash")
+        ):
+            asyncio.run(SuiteApp._reapply_prevent_close(app))
+        self.assertEqual(order, ["ready", "front", "splash"])
+
+    def test_reapply_closes_the_boot_splash_when_the_window_wait_fails(self) -> None:
+        app, page = self._app()
+        closed = []
+
+        async def _ready() -> None:
+            raise RuntimeError("janela ainda nao")
+
+        async def _to_front() -> None:
+            return None
+
+        page.window.wait_until_ready_to_show = _ready
+        page.window.to_front = _to_front
+        page.run_task = lambda fn: None
+        with patch("main.raise_main_window"), patch(
+            "main.close_boot_splash", side_effect=lambda: closed.append("splash")
+        ):
+            asyncio.run(SuiteApp._reapply_prevent_close(app))
+        self.assertEqual(closed, ["splash"])
+
+    def test_second_instance_closes_the_boot_splash_and_exits(self) -> None:
+        hub = Mock()
+        hub.acquire.return_value = False
+        with patch("main.close_boot_splash") as close:
+            with self.assertRaises(SystemExit) as caught:
+                _leave_if_hub_already_running(hub)
+        self.assertEqual(caught.exception.code, 0)
+        hub.notify_restore.assert_called_once_with()
+        close.assert_called_once_with()
+
+    def test_first_instance_does_not_close_the_boot_splash(self) -> None:
+        hub = Mock()
+        hub.acquire.return_value = True
+        with patch("main.close_boot_splash") as close:
+            _leave_if_hub_already_running(hub)
+        hub.notify_restore.assert_not_called()
+        close.assert_not_called()
+
+    def test_setup_closes_the_boot_splash_if_the_window_task_cannot_start(self) -> None:
+        page = _Page()
+
+        def boom(fn) -> None:
+            raise RuntimeError("sem task")
+
+        page.run_task = boom
+        app = SuiteApp.__new__(SuiteApp)
+        app.page = page
+        app.can_publish = False
+        app.root_row = object()
+        with patch("main.sys.platform", "win32"), patch(
+            "main.config.resolve_window_icon", return_value=None
+        ), patch("main.TrayController") as tray, patch("main.close_boot_splash") as close:
+            tray.return_value.start.return_value = None
+            SuiteApp._setup_page(app)
+        close.assert_called_once_with()
 
     def test_setup_opens_the_window_maximized(self) -> None:
         page = _Page()

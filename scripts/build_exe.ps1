@@ -105,6 +105,22 @@ $PackArgs = @(
     "--yes"
 )
 
+# Splash do PyInstaller: gera o bitmap agora, a partir do mesmo settings.json
+# que entra no .exe. Texto = app.name + " esta abrindo." Fundo e texto saem
+# do theme. text_pos fica desligado: no onefile o bootloader troca esse
+# status pelo nome de cada arquivo extraido.
+# pack_with_boot_splash.py desliga always_on_top. A janela sobe na frente
+# uma vez e depois outra janela pode cobri-la. O splash segue ate o Flet.
+$SplashDir = Join-Path $Root "build"
+New-Item -ItemType Directory -Force -Path $SplashDir | Out-Null
+$Splash = Join-Path $SplashDir "boot_splash.png"
+$MakeSplash = Join-Path $PSScriptRoot "make_boot_splash.py"
+& $Python $MakeSplash $SettingsPath $Splash
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Splash)) {
+    throw "Falha ao gerar o splash do bootloader a partir de settings.json."
+}
+$PackArgs += @("--pyinstaller-build-args=--splash=$Splash")
+
 if ($CompanyName) {
     $PackArgs += @("--company-name", $CompanyName)
 }
@@ -116,9 +132,10 @@ if ($Icon) {
     Write-Warning "Nenhum icone encontrado em assets/branding; o exe usara o padrao."
 }
 
+$PackScript = Join-Path $PSScriptRoot "pack_with_boot_splash.py"
 Write-Host "Empacotando $ExeName $ProductVersion ($ProductName) ..."
-Write-Host "flet $($PackArgs -join ' ')"
-& flet @PackArgs
+Write-Host "python scripts\pack_with_boot_splash.py $($PackArgs -join ' ')"
+& $Python $PackScript @PackArgs
 if ($LASTEXITCODE -ne 0) {
     throw "flet pack falhou com codigo $LASTEXITCODE"
 }
