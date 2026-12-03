@@ -109,6 +109,8 @@ $PackArgs = @(
 # assim que o .exe abre, antes do Python. A frase "A Suite esta abrindo"
 # esta no bitmap. text_pos fica desligado de proposito: no onefile o
 # bootloader troca esse status pelo nome de cada arquivo extraido.
+# pack_with_boot_splash.py desliga always_on_top. A janela sobe na frente
+# uma vez e depois outra janela pode cobri-la. O splash segue ate o Flet.
 $Splash = Join-Path $Root "assets\branding\splash.png"
 if (-not (Test-Path -LiteralPath $Splash)) {
     throw "Splash do bootloader nao encontrado: $Splash. Rode: python scripts/make_boot_splash.py"
@@ -126,9 +128,10 @@ if ($Icon) {
     Write-Warning "Nenhum icone encontrado em assets/branding; o exe usara o padrao."
 }
 
+$PackScript = Join-Path $PSScriptRoot "pack_with_boot_splash.py"
 Write-Host "Empacotando $ExeName $ProductVersion ($ProductName) ..."
-Write-Host "flet $($PackArgs -join ' ')"
-& flet @PackArgs
+Write-Host "python scripts\pack_with_boot_splash.py $($PackArgs -join ' ')"
+& $Python $PackScript @PackArgs
 if ($LASTEXITCODE -ne 0) {
     throw "flet pack falhou com codigo $LASTEXITCODE"
 }

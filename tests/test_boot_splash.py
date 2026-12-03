@@ -1,7 +1,9 @@
 """Splash do bootloader: texto sem acento na imagem, pyi_splash so no .exe."""
 from __future__ import annotations
 
+import importlib.util
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -12,6 +14,16 @@ sys.path.insert(0, str(ROOT / "src"))
 from services.boot_splash import BOOT_SPLASH_TEXT, close_boot_splash
 
 SPLASH_PNG = ROOT / "assets" / "branding" / "splash.png"
+PACK_SCRIPT = ROOT / "scripts" / "pack_with_boot_splash.py"
+
+
+def _load_pack_script():
+    spec = importlib.util.spec_from_file_location("pack_with_boot_splash", PACK_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise AssertionError("pack_with_boot_splash.py nao carregou")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _png_chunks(data: bytes):
@@ -86,6 +98,46 @@ class BootSplashTests(unittest.TestCase):
         with patch.object(sys, "frozen", True, create=True), patch.dict(sys.modules):
             sys.modules.pop("pyi_splash", None)
             close_boot_splash()
+
+    def test_build_script_packs_through_the_splash_wrapper(self) -> None:
+        text = (ROOT / "scripts" / "build_exe.ps1").read_text(encoding="utf-8")
+        self.assertIn("pack_with_boot_splash.py", text)
+        self.assertIn("--pyinstaller-build-args=--splash=$Splash", text)
+        self.assertNotIn("& flet @PackArgs", text)
+
+    def test_pack_turns_off_always_on_top_and_keeps_the_rest(self) -> None:
+        captured: dict = {}
+
+        class Splash:
+            def __init__(self, image_file, binaries, datas, **kwargs):
+                captured["image"] = image_file
+                captured["kwargs"] = dict(kwargs)
+
+        splash_mod = types.ModuleType("PyInstaller.building.splash")
+        splash_mod.Splash = Splash
+        modules = {
+            "PyInstaller": types.ModuleType("PyInstaller"),
+            "PyInstaller.building": types.ModuleType("PyInstaller.building"),
+            "PyInstaller.building.splash": splash_mod,
+        }
+        pack = _load_pack_script()
+        with patch.dict(sys.modules, modules):
+            pack.install_splash_not_always_on_top()
+            patched = splash_mod.Splash.__init__
+            pack.install_splash_not_always_on_top()
+            self.assertIs(splash_mod.Splash.__init__, patched)
+            splash_mod.Splash(
+                "assets/branding/splash.png",
+                [],
+                [],
+                always_on_top=True,
+                text_pos=None,
+                text_size=12,
+            )
+        self.assertEqual(captured["image"], "assets/branding/splash.png")
+        self.assertFalse(captured["kwargs"]["always_on_top"])
+        self.assertIsNone(captured["kwargs"]["text_pos"])
+        self.assertEqual(captured["kwargs"]["text_size"], 12)
 
     def test_frozen_swallows_a_close_error(self) -> None:
         splash = Mock()

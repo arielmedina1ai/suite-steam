@@ -21,8 +21,9 @@ producao ficam no `.gitignore`.
 | `splash.png` | (gerado, versionado) | Splash do bootloader do `.exe` | **640 x 360** |
 
 `splash.png` nao e marca do setor. O bootloader mostra essa imagem antes do
-Python, com o texto "A Suite esta abrindo". Gere de novo com
-`python scripts/make_boot_splash.py` se a frase mudar.
+Python, com o texto "A Suite esta abrindo". Ela abre na frente e nao fica
+presa por cima. Gere de novo com `python scripts/make_boot_splash.py` se a
+frase mudar.
 
 DPI: 72 (padrao de tela). O que importa e o tamanho em **pixels**.
 

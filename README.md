@@ -107,7 +107,7 @@ Empacota com `flet pack` (PyInstaller). Na raiz do repo, com o venv ativo:
 
 Artefato: `dist\{app.exe_name}.exe` lido do `settings.json` pelo `.\scripts\build_exe.ps1` (`flet pack --name`). Janela e nome no programa: `app.name`. Default so se o campo estiver vazio: `SuiteApps`.
 
-O `.exe` mostra `assets/branding/splash.png` no bootloader, antes do Python, com o texto "A Suite esta abrindo". Esse splash fecha quando a janela do Flet fica pronta. Em desenvolvimento o modulo `pyi_splash` nao e importado.
+O `.exe` mostra `assets/branding/splash.png` no bootloader, antes do Python, com o texto "A Suite esta abrindo". A imagem abre na frente e nao fica presa por cima: um clique em outra janela deixa essa janela na frente. O splash continua visivel ate a janela do Flet ficar pronta. Em desenvolvimento o modulo `pyi_splash` nao e importado.
 
 Fluxo do desenvolvedor:
 
@@ -121,7 +121,8 @@ Equivalente manual (substitua pelos valores do seu `settings.json`):
 
 ```powershell
 # --name e --product-name saem de settings.json (app.exe_name / app.name)
-flet pack src\main.py `
+# O wrapper desliga always_on_top do splash. flet pack direto deixa o splash preso por cima.
+python scripts\pack_with_boot_splash.py pack src\main.py `
   --name <app.exe_name> `
   --product-name "<app.name>" `
   --company-name "<app.company>" `

@@ -617,8 +617,9 @@ O **desenvolvedor** edita `settings.json` e gera o pack. O arquivo e embutido no
 ```
 
 O bootloader mostra `assets/branding/splash.png` (texto "A Suite esta abrindo")
-assim que o `.exe` abre, antes do Python, e o splash fecha quando a janela do
-Flet fica pronta.
+assim que o `.exe` abre, antes do Python. A imagem entra na frente so nesse
+momento; outra janela pode cobri-la se o usuario clicar nela. O splash fecha
+quando a janela do Flet fica pronta, nao antes.
 
 | Item | Onde fica |
 |------|-----------|
