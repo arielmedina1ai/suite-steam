@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import re
 import sys
 import types
 import unittest
@@ -38,6 +39,36 @@ def _load_script(path: Path, name: str):
 
 def _load_pack_script():
     return _load_script(PACK_SCRIPT, "pack_with_boot_splash")
+
+
+def _path_parts(value: str) -> tuple[str, ...]:
+    return tuple(part for part in re.split(r"[\\/]", value) if part not in ("", "."))
+
+
+def _splash_png_from_build_script(script: str, root: Path) -> Path:
+    """Caminho do PNG que o build_exe.ps1 grava e passa em --splash."""
+    folder_match = re.search(
+        r'(?m)^\$SplashDir\s*=\s*Join-Path\s+\$Root\s+"([^"]+)"\s*$',
+        script,
+    )
+    file_match = re.search(
+        r'(?m)^\$Splash\s*=\s*Join-Path\s+\$SplashDir\s+"([^"]+)"\s*$',
+        script,
+    )
+    if folder_match is None or file_match is None:
+        raise AssertionError("build_exe.ps1 nao monta o caminho do splash")
+    folder = _path_parts(folder_match.group(1))
+    name = _path_parts(file_match.group(1))
+    if not folder or not name:
+        raise AssertionError("caminho do splash vazio")
+    return root.joinpath(*folder, *name)
+
+
+def _assert_outside_build_and_dist(path: Path, root: Path) -> None:
+    relative = path.relative_to(root)
+    blocked = {part.casefold() for part in relative.parts}
+    if "build" in blocked or "dist" in blocked:
+        raise AssertionError(f"{relative} fica dentro de build ou dist")
 
 
 def _png_chunks(data: bytes):
@@ -173,6 +204,39 @@ class BootSplashTests(unittest.TestCase):
         self.assertNotIn("& flet @PackArgs", text)
         self.assertNotIn("assets\\branding\\splash.png", text)
         self.assertNotIn("assets/branding/splash.png", text)
+
+    def test_splash_image_is_outside_build_and_dist(self) -> None:
+        script = (ROOT / "scripts" / "build_exe.ps1").read_text(encoding="utf-8")
+        image = _splash_png_from_build_script(script, ROOT)
+        _assert_outside_build_and_dist(image, ROOT)
+        self.assertEqual(
+            image.relative_to(ROOT).parts,
+            ("assets", "branding", "boot_splash.png"),
+        )
+        self.assertIn("& $Python $MakeSplash $SettingsPath $Splash", script)
+        self.assertIn("--pyinstaller-build-args=--splash=$Splash", script)
+        self.assertNotRegex(script, r"--splash=(?:build|dist)[\\/]")
+
+        documented = (
+            MAKE_SCRIPT,
+            ROOT / "README.md",
+            ROOT / "assets" / "branding" / "README.md",
+            ROOT / "CONFIGURACAO.md",
+        )
+        for path in documented:
+            text = path.read_text(encoding="utf-8")
+            mentions = re.findall(r"[A-Za-z0-9_.\\/-]*boot_splash\.png", text)
+            self.assertTrue(mentions, path.name)
+            for mention in mentions:
+                parts = _path_parts(mention)
+                folded = {part.casefold() for part in parts}
+                self.assertNotIn("build", folded, f"{path.name}: {mention}")
+                self.assertNotIn("dist", folded, f"{path.name}: {mention}")
+                self.assertEqual(
+                    parts[-3:],
+                    ("assets", "branding", "boot_splash.png"),
+                    f"{path.name}: {mention}",
+                )
 
     def test_pack_turns_off_always_on_top_and_keeps_the_rest(self) -> None:
         captured: dict = {}
