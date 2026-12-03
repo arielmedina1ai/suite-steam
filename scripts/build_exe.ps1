@@ -105,15 +105,19 @@ $PackArgs = @(
     "--yes"
 )
 
-# Splash do PyInstaller: o bootloader pinta assets/branding/splash.png
-# assim que o .exe abre, antes do Python. A frase "A Suite esta abrindo"
-# esta no bitmap. text_pos fica desligado de proposito: no onefile o
-# bootloader troca esse status pelo nome de cada arquivo extraido.
+# Splash do PyInstaller: gera o bitmap agora, a partir do mesmo settings.json
+# que entra no .exe. Texto = app.name + " esta abrindo." Fundo e texto saem
+# do theme. text_pos fica desligado: no onefile o bootloader troca esse
+# status pelo nome de cada arquivo extraido.
 # pack_with_boot_splash.py desliga always_on_top. A janela sobe na frente
 # uma vez e depois outra janela pode cobri-la. O splash segue ate o Flet.
-$Splash = Join-Path $Root "assets\branding\splash.png"
-if (-not (Test-Path -LiteralPath $Splash)) {
-    throw "Splash do bootloader nao encontrado: $Splash. Rode: python scripts/make_boot_splash.py"
+$SplashDir = Join-Path $Root "build"
+New-Item -ItemType Directory -Force -Path $SplashDir | Out-Null
+$Splash = Join-Path $SplashDir "boot_splash.png"
+$MakeSplash = Join-Path $PSScriptRoot "make_boot_splash.py"
+& $Python $MakeSplash $SettingsPath $Splash
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Splash)) {
+    throw "Falha ao gerar o splash do bootloader a partir de settings.json."
 }
 $PackArgs += @("--pyinstaller-build-args=--splash=$Splash")
 

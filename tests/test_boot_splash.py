@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
 import sys
 import types
 import unittest
@@ -11,19 +13,31 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from services.boot_splash import BOOT_SPLASH_TEXT, close_boot_splash
+from services.boot_splash import (
+    SPLASH_TAIL,
+    THEME_COLOR_DEFAULTS,
+    close_boot_splash,
+    splash_caption,
+    splash_caption_from_settings,
+    splash_rgb,
+    splash_theme,
+)
 
-SPLASH_PNG = ROOT / "assets" / "branding" / "splash.png"
 PACK_SCRIPT = ROOT / "scripts" / "pack_with_boot_splash.py"
+MAKE_SCRIPT = ROOT / "scripts" / "make_boot_splash.py"
 
 
-def _load_pack_script():
-    spec = importlib.util.spec_from_file_location("pack_with_boot_splash", PACK_SCRIPT)
+def _load_script(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise AssertionError("pack_with_boot_splash.py nao carregou")
+        raise AssertionError(f"{path.name} nao carregou")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_pack_script():
+    return _load_script(PACK_SCRIPT, "pack_with_boot_splash")
 
 
 def _png_chunks(data: bytes):
@@ -41,27 +55,79 @@ def _png_chunks(data: bytes):
 
 
 class BootSplashTests(unittest.TestCase):
-    def test_text_is_short_ascii_and_says_the_suite_is_opening(self) -> None:
-        self.assertEqual(BOOT_SPLASH_TEXT, "A Suite esta abrindo")
-        self.assertTrue(BOOT_SPLASH_TEXT.isascii())
-        self.assertLessEqual(len(BOOT_SPLASH_TEXT), 32)
+    def test_caption_is_the_app_name_plus_the_plain_phrase(self) -> None:
+        self.assertEqual(SPLASH_TAIL, " esta abrindo.")
+        self.assertTrue(SPLASH_TAIL.isascii())
+        self.assertEqual(splash_caption("SuiteApps"), "SuiteApps esta abrindo.")
+        self.assertEqual(splash_caption("  SuiteApps  "), "SuiteApps esta abrindo.")
+        self.assertEqual(splash_caption(""), "SuiteApps esta abrindo.")
+        self.assertEqual(splash_caption(None), "SuiteApps esta abrindo.")
+        self.assertEqual(
+            splash_caption_from_settings({"app": {"name": "SuiteApps"}}),
+            "SuiteApps esta abrindo.",
+        )
 
-    def test_png_carries_that_text_for_the_bootloader(self) -> None:
-        data = SPLASH_PNG.read_bytes()
+    def test_theme_bg_and_text_come_from_settings(self) -> None:
+        colors = splash_theme(
+            {
+                "theme": {
+                    "bg": "#010203",
+                    "text": "#aabbcc",
+                    "primary": "#ff00ff",
+                    "accent": "nao-e-cor",
+                }
+            }
+        )
+        self.assertEqual(colors["bg"], "#010203")
+        self.assertEqual(colors["text"], "#AABBCC")
+        self.assertEqual(colors["primary"], "#FF00FF")
+        self.assertEqual(colors["accent"], THEME_COLOR_DEFAULTS["accent"])
+        self.assertEqual(splash_rgb("#FF00FF"), (255, 0, 254))
+        self.assertEqual(splash_rgb(colors["bg"]), (1, 2, 3))
+
+    def test_missing_theme_uses_the_app_defaults(self) -> None:
+        colors = splash_theme({})
+        self.assertEqual(colors, THEME_COLOR_DEFAULTS)
+        self.assertEqual(colors["bg"], "#0E1512")
+        self.assertEqual(colors["text"], "#EAF3EE")
+
+    def test_generated_png_uses_the_settings_name_and_colors(self) -> None:
+        import tempfile
+
+        maker = _load_script(MAKE_SCRIPT, "make_boot_splash")
+        settings = {
+            "app": {"name": "SuiteApps"},
+            "theme": {"bg": "#112233", "text": "#EEFFDD", "primary": "#445566"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / "settings.json"
+            source.write_text(json.dumps(settings), encoding="utf-8")
+            out = folder / "boot_splash.png"
+            caption = maker.write_splash(source, out)
+            data = out.read_bytes()
+        self.assertEqual(caption, "SuiteApps esta abrindo.")
         chunks = list(_png_chunks(data))
         ihdr = next(chunk for kind, chunk in chunks if kind == b"IHDR")
-        width = int.from_bytes(ihdr[0:4], "big")
-        height = int.from_bytes(ihdr[4:8], "big")
-        self.assertEqual((width, height), (640, 360))
-        self.assertEqual(ihdr[8], 8)  # bit depth
-        self.assertEqual(ihdr[9], 2)  # RGB, sem alfa
-        texts = []
+        self.assertEqual(
+            (int.from_bytes(ihdr[0:4], "big"), int.from_bytes(ihdr[4:8], "big")),
+            (640, 360),
+        )
+        self.assertEqual(ihdr[9], 2)
+        texts = {}
         for kind, chunk in chunks:
             if kind != b"tEXt":
                 continue
             key, value = chunk.split(b"\x00", 1)
-            texts.append((key.decode("latin1"), value.decode("latin1")))
-        self.assertIn(("SuiteSplash", BOOT_SPLASH_TEXT), texts)
+            texts[key.decode("latin1")] = value.decode("latin1")
+        self.assertEqual(texts["SuiteSplash"], "SuiteApps esta abrindo.")
+        self.assertEqual(texts["SuiteSplashBg"], "#112233")
+        self.assertEqual(texts["SuiteSplashText"], "#EEFFDD")
+        from PIL import Image
+
+        image = Image.open(io.BytesIO(data))
+        self.assertEqual(image.getpixel((8, 40)), (0x11, 0x22, 0x33))
+        self.assertEqual(image.getpixel((4, 4)), (0x44, 0x55, 0x66))
 
     def test_development_does_not_import_pyi_splash(self) -> None:
         imported: list[str] = []
@@ -102,8 +168,11 @@ class BootSplashTests(unittest.TestCase):
     def test_build_script_packs_through_the_splash_wrapper(self) -> None:
         text = (ROOT / "scripts" / "build_exe.ps1").read_text(encoding="utf-8")
         self.assertIn("pack_with_boot_splash.py", text)
+        self.assertIn("make_boot_splash.py", text)
         self.assertIn("--pyinstaller-build-args=--splash=$Splash", text)
         self.assertNotIn("& flet @PackArgs", text)
+        self.assertNotIn("assets\\branding\\splash.png", text)
+        self.assertNotIn("assets/branding/splash.png", text)
 
     def test_pack_turns_off_always_on_top_and_keeps_the_rest(self) -> None:
         captured: dict = {}

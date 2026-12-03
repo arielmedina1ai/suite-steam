@@ -18,12 +18,10 @@ producao ficam no `.gitignore`.
 | `logo.png` | `logo.example.png` | Emblema da **sidebar** | **512 x 512** (min. 256), 1:1 |
 | `hero.png` | `hero.example.png` | Banner da **tela inicial** (centro) | **2220 x 1140** (proporcao ~1,95:1) |
 | `window_icon.png` | `window_icon.example.png` | Base do icone da janela | **256 x 256**, 1:1 |
-| `splash.png` | (gerado, versionado) | Splash do bootloader do `.exe` | **640 x 360** |
 
-`splash.png` nao e marca do setor. O bootloader mostra essa imagem antes do
-Python, com o texto "A Suite esta abrindo". Ela abre na frente e nao fica
-presa por cima. Gere de novo com `python scripts/make_boot_splash.py` se a
-frase mudar.
+O splash do bootloader nao fica nesta pasta. O `.\scripts\build_exe.ps1`
+gera `build/boot_splash.png` a partir do `settings.json` do pack: texto
+`app.name` + " esta abrindo.", fundo `theme.bg`, texto `theme.text`.
 
 DPI: 72 (padrao de tela). O que importa e o tamanho em **pixels**.
 

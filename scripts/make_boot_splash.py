@@ -1,32 +1,26 @@
-"""Gera assets/branding/splash.png para o splash do bootloader.
+"""Gera o PNG do splash do bootloader a partir do settings.json do pack.
 
-Rode na raiz do repo (Pillow ja esta no requirements):
+Uso (na raiz do repo, Pillow instalado):
 
-    python scripts/make_boot_splash.py
+    python scripts/make_boot_splash.py settings.json build/boot_splash.png
 
-O .exe usa o PNG gerado. O bootloader mostra esse bitmap antes do Python.
-Nao use a cor magenta (#ff00ff): o PyInstaller trata esse tom como transparencia.
+O ``.\\scripts\\build_exe.ps1`` chama este script com o mesmo settings.json
+que embute no .exe. O bootloader mostra o bitmap antes do Python.
+Nao use magenta (#ff00ff): o PyInstaller trata esse tom como transparencia.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from services.boot_splash import BOOT_SPLASH_TEXT
+from services.boot_splash import splash_caption_from_settings, splash_rgb, splash_theme
 
-OUT = ROOT / "assets" / "branding" / "splash.png"
 WIDTH = 640
 HEIGHT = 360
-
-_BG = (14, 21, 18)  # #0E1512
-_GREEN = (0, 133, 66)  # #008542
-_GREEN_DARK = (0, 82, 42)  # #00522A
-_TEXT = (234, 243, 238)  # #EAF3EE
-_GOLD = (255, 208, 0)  # #FFD000
-_MAGENTA = (255, 0, 255)
 
 
 def _font_path() -> Path:
@@ -41,38 +35,81 @@ def _font_path() -> Path:
     raise SystemExit("Fonte TrueType nao encontrada para gerar o splash.")
 
 
-def _assert_no_magenta(image) -> None:
-    colors = image.getcolors(maxcolors=WIDTH * HEIGHT)
-    if colors is None:
-        raise SystemExit("Splash tem cores demais para conferir magenta.")
-    for _count, color in colors:
-        rgb = color[:3] if isinstance(color, tuple) else None
-        if rgb == _MAGENTA:
-            raise SystemExit("Splash nao pode usar magenta (#ff00ff).")
+def _load_settings(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Nao foi possivel ler {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path} precisa ser um objeto JSON.")
+    return data
 
 
-def main() -> None:
-    if not BOOT_SPLASH_TEXT.isascii():
-        raise SystemExit("O texto do splash nao pode ter acento.")
-    from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
+def _fit_font(draw, text: str, font_path: Path, max_width: int):
+    from PIL import ImageFont
 
-    image = Image.new("RGB", (WIDTH, HEIGHT), _BG)
+    size = 32
+    while size > 16:
+        font = ImageFont.truetype(str(font_path), size)
+        box = draw.textbbox((0, 0), text, font=font)
+        if box[2] - box[0] <= max_width:
+            return font
+        size -= 2
+    return ImageFont.truetype(str(font_path), 16)
+
+
+def render_splash(settings: dict):
+    """Bitmap 640x360. Fundo e texto saem do theme do settings."""
+    from PIL import Image, ImageDraw
+
+    caption = splash_caption_from_settings(settings)
+    colors = splash_theme(settings)
+    bg = splash_rgb(colors["bg"])
+    text = splash_rgb(colors["text"])
+    primary = splash_rgb(colors["primary"])
+    primary_dark = splash_rgb(colors["primary_dark"])
+    accent = splash_rgb(colors["accent"])
+
+    image = Image.new("RGB", (WIDTH, HEIGHT), bg)
     draw = ImageDraw.Draw(image)
-    draw.rectangle((0, 0, WIDTH, 8), fill=_GREEN)
-    draw.rectangle((0, HEIGHT - 6, WIDTH, HEIGHT), fill=_GOLD)
+    draw.rectangle((0, 0, WIDTH, 8), fill=primary)
+    draw.rectangle((0, HEIGHT - 6, WIDTH, HEIGHT), fill=accent)
     cx, cy = WIDTH // 2, 124
-    draw.ellipse((cx - 46, cy - 46, cx + 46, cy + 46), fill=_GREEN)
-    draw.ellipse((cx - 20, cy - 20, cx + 20, cy + 20), fill=_GREEN_DARK)
-    font = ImageFont.truetype(str(_font_path()), 32)
-    draw.text((WIDTH // 2, 248), BOOT_SPLASH_TEXT, font=font, fill=_TEXT, anchor="mm")
-    _assert_no_magenta(image)
+    draw.ellipse((cx - 46, cy - 46, cx + 46, cy + 46), fill=primary)
+    draw.ellipse((cx - 20, cy - 20, cx + 20, cy + 20), fill=primary_dark)
+    font = _fit_font(draw, caption, _font_path(), WIDTH - 64)
+    draw.text((WIDTH // 2, 248), caption, font=font, fill=text, anchor="mm")
+    return image, caption, colors
 
+
+def write_splash(settings_path: Path, out_path: Path) -> str:
+    from PIL import PngImagePlugin
+
+    settings = _load_settings(settings_path)
+    image, caption, colors = render_splash(settings)
     info = PngImagePlugin.PngInfo()
-    info.add_text("SuiteSplash", BOOT_SPLASH_TEXT)
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    image.save(OUT, format="PNG", pnginfo=info)
-    print(f"splash: {OUT} ({WIDTH}x{HEIGHT}) {BOOT_SPLASH_TEXT!r}")
+    info.add_text("SuiteSplash", caption)
+    info.add_text("SuiteSplashBg", colors["bg"])
+    info.add_text("SuiteSplashText", colors["text"])
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(out_path, format="PNG", pnginfo=info)
+    return caption
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 2:
+        print(
+            "uso: make_boot_splash.py <settings.json> <saida.png>",
+            file=sys.stderr,
+        )
+        return 2
+    settings_path = Path(args[0])
+    out_path = Path(args[1])
+    caption = write_splash(settings_path, out_path)
+    print(f"splash: {out_path} ({WIDTH}x{HEIGHT}) {caption!r}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
