@@ -85,16 +85,26 @@ class WindowEventTests(unittest.TestCase):
 
     def test_reapply_keeps_the_window_maximized(self) -> None:
         app, page = self._app()
+        calls: list = []
 
         async def _ready() -> None:
-            return None
+            calls.append("ready")
+
+        async def _to_front() -> None:
+            calls.append("front")
 
         page.window.wait_until_ready_to_show = _ready
-        asyncio.run(SuiteApp._reapply_prevent_close(app))
+        page.window.to_front = _to_front
+        page.run_task = lambda fn: calls.append(fn)
+        with patch("main.raise_main_window") as raised:
+            asyncio.run(SuiteApp._reapply_prevent_close(app))
+        self.assertEqual(calls[:2], ["ready", "front"])
+        self.assertEqual(calls[2].__func__, SuiteApp._raise_shown_window_later)
         self.assertTrue(page.window.maximized)
         self.assertTrue(page.window.prevent_close)
         self.assertEqual(page.window.on_event.__func__, SuiteApp._on_window_event)
         self.assertEqual(page.updates, 1)
+        raised.assert_called_once_with(config.APP_NAME)
 
     def test_setup_opens_the_window_maximized(self) -> None:
         page = _Page()

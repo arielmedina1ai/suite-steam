@@ -325,9 +325,20 @@ class SuiteApp:
             pass
         self.page.window.prevent_close = True
         self.page.window.on_event = self._on_window_event
-        self.page.window.maximized = True
+        await self._present_maximized_in_front()
+
+    async def _present_maximized_in_front(self) -> None:
+        """Maximiza e traz para a frente. Usado na abertura e ao voltar da bandeja."""
         try:
+            self._apply_shown_maximized()
             self.page.update()
+            await self.page.window.to_front()
+        except Exception:
+            pass
+        self._raise_shown_window()
+        try:
+            # O update do Flet aplica o show depois; a segunda subida cobre essa corrida.
+            self.page.run_task(self._raise_shown_window_later)
         except Exception:
             pass
 
@@ -401,18 +412,7 @@ class SuiteApp:
             self._recheck_running_on_focus()
 
     async def _show_from_tray_async(self) -> None:
-        try:
-            self._apply_shown_maximized()
-            self.page.update()
-            await self.page.window.to_front()
-        except Exception:
-            pass
-        self._raise_shown_window()
-        try:
-            # O update do Flet aplica o show depois; a segunda subida cobre essa corrida.
-            self.page.run_task(self._raise_shown_window_later)
-        except Exception:
-            pass
+        await self._present_maximized_in_front()
         self._recheck_running_on_focus()
 
     def _raise_shown_window(self) -> None:
