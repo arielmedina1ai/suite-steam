@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlparse
 
 import config
 from models import AppInfo, CatalogData, parse_catalog_dict
+from services.atomic_json import atomic_write_json
 from services.links import sync_links
 from services.tips import sync_tips
 from services.sharepoint_manager import (
@@ -112,10 +113,7 @@ def _load_images_manifest() -> dict[str, Any]:
 
 def _save_images_manifest(manifest: dict[str, Any]) -> None:
     config.CATALOG_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    config.CATALOG_IMAGES_MANIFEST.write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    atomic_write_json(config.CATALOG_IMAGES_MANIFEST, manifest)
 
 
 def _media_cache_hit(
@@ -377,7 +375,7 @@ def _load_cached_catalog() -> CatalogData | None:
     if not path.exists():
         return None
     try:
-        catalog = _parse_catalog(path.read_text(encoding="utf-8"))
+        catalog = _parse_catalog(path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, OSError):
         return None
     _apply_local_or_cache(catalog.apps, _load_images_manifest())
@@ -471,7 +469,7 @@ class SharePointCatalogProvider(CatalogProvider):
             ))
 
         try:
-            text = result.path.read_text(encoding="utf-8")
+            text = result.path.read_text(encoding="utf-8-sig")
             if text.lstrip().startswith("<"):
                 raise json.JSONDecodeError("Conteudo parece HTML, nao JSON.", text, 0)
             catalog = _parse_catalog(text)

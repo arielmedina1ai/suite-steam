@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import config
+from services.atomic_json import atomic_write_json
 
 
 class PreferencesStore:
@@ -28,10 +29,7 @@ class PreferencesStore:
         return raw if isinstance(raw, dict) else {}
 
     def _save(self) -> None:
-        self.path.write_text(
-            json.dumps(self._data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        atomic_write_json(self.path, self._data)
 
     def get_gerencia_id(self) -> str:
         """Id da gerencia selecionada; string vazia = sem filtro."""

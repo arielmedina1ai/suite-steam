@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import config
+from services.atomic_json import atomic_write_json
 
 
 class FavoritesStore:
@@ -34,10 +35,7 @@ class FavoritesStore:
         return seen
 
     def _save(self) -> None:
-        self.path.write_text(
-            json.dumps({"apps": self._ids}, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        atomic_write_json(self.path, {"apps": self._ids})
 
     def list_ids(self) -> list[str]:
         return list(self._ids)
