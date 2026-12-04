@@ -434,6 +434,21 @@ class Sha256DownloadTests(unittest.TestCase):
         storage = Storage(root / "apps", root / "installed.json")
         return DownloadManager(storage), storage, root
 
+    def test_invalid_app_dir_returns_clean_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manager, storage, _root = self._manager(tmp)
+
+            def reject_app_dir(app_id: str):
+                raise ValueError("ID de aplicativo invalido.")
+
+            storage.app_dir = reject_app_dir
+            with patch("services.download_manager.baixar_do_sharepoint") as baixar:
+                result = manager.download(_app(id="../evil"))
+            self.assertFalse(result.ok)
+            self.assertEqual(result.outcome, DownloadOutcome.ERROR)
+            self.assertEqual(result.message, "ID de aplicativo invalido.")
+            baixar.assert_not_called()
+
     def test_matching_hash_accepts_case_insensitive(self) -> None:
         payload = b"binario qualquer"
         digest = hashlib.sha256(payload).hexdigest().upper()

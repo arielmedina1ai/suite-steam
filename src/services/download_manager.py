@@ -37,6 +37,10 @@ class DownloadResult:
     local_path: Path | None = None
     message: str = ""
 
+    @property
+    def ok(self) -> bool:
+        return self.outcome == DownloadOutcome.SUCCESS
+
 
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -156,7 +160,11 @@ class DownloadManager:
             if progress:
                 progress(pct, msg)
 
-        pasta = self.storage.app_dir(app.id)
+        try:
+            pasta = self.storage.app_dir(app.id)
+        except ValueError as exc:
+            detail = str(exc).strip() or "ID de aplicativo invalido."
+            return DownloadResult(DownloadOutcome.ERROR, message=detail)
         nome = self._guess_filename(app)
         try:
             ja_instalado = self.storage.get_state(app.id).status == InstallStatus.INSTALLED
