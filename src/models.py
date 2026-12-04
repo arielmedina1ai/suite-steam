@@ -6,6 +6,35 @@ from enum import Enum
 from typing import Any
 
 
+def is_newer_version(remote: str, local: str) -> bool:
+    """True somente quando ``remote`` e numericamente maior que ``local``.
+
+    Segmentos ausentes contam como zero, entao ``1.0`` equivale a ``1.0.0``.
+    Se um lado estiver vazio ou tiver segmento nao numerico (``beta``,
+    ``1.2.0-rc1``), devolve False para nao sugerir downgrade nem troca indevida.
+    """
+    remote_parts = _numeric_version(remote)
+    local_parts = _numeric_version(local)
+    if remote_parts is None or local_parts is None:
+        return False
+    width = max(len(remote_parts), len(local_parts))
+    remote_parts.extend([0] * (width - len(remote_parts)))
+    local_parts.extend([0] * (width - len(local_parts)))
+    return remote_parts > local_parts
+
+
+def _numeric_version(value: str) -> list[int] | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    numbers: list[int] = []
+    for part in text.split("."):
+        if not part.isascii() or not part.isdigit():
+            return None
+        numbers.append(int(part))
+    return numbers
+
+
 class AppType(str, Enum):
     EXE = "exe"
     XLSX = "xlsx"
@@ -47,6 +76,7 @@ class SuiteUpdateInfo:
 
     versao: str = ""
     download_url: str = ""
+    sha256: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "SuiteUpdateInfo":
@@ -55,6 +85,7 @@ class SuiteUpdateInfo:
         return cls(
             versao=str(data.get("versao", "")).strip(),
             download_url=str(data.get("download_url", "")).strip(),
+            sha256=str(data.get("sha256", "") or "").strip(),
         )
 
     @property
@@ -277,6 +308,7 @@ class AppInfo:
     download_url: str = ""
     upload_url: str = ""  # link da pasta SharePoint para envio (opcional)
     versao: str = "1.0.0"
+    sha256: str = ""
     tutorial_markdown_url: str = ""
     tutorial_markdown_versao: str = "1"
     tutorial_videos: list[tuple[str, str, str]] = field(default_factory=list)
@@ -313,10 +345,45 @@ class AppInfo:
             download_url=str(data.get("download_url", "")).strip(),
             upload_url=str(data.get("upload_url", "")).strip(),
             versao=str(data.get("versao", "1.0.0")),
+            sha256=str(data.get("sha256", "") or "").strip(),
             tutorial_markdown_url=markdown_url,
             tutorial_markdown_versao=markdown_versao,
             tutorial_videos=videos,
         )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Campos do catalogo. ``sha256`` so entra quando estiver preenchido."""
+        tipo = self.tipo.value if isinstance(self.tipo, AppType) else str(self.tipo)
+        data: dict[str, Any] = {
+            "id": self.id,
+            "nome": self.nome,
+            "descricao": self.descricao,
+            "setor": self.setor,
+            "sub_setor": self.sub_setor,
+            "imagem": self.catalog_imagem or self.imagem,
+            "imagem_versao": self.imagem_versao,
+            "icone": self.catalog_icone or self.icone,
+            "icone_versao": self.icone_versao,
+            "tipo": tipo,
+            "download_url": self.download_url,
+            "upload_url": self.upload_url,
+            "versao": self.versao,
+        }
+        if (self.tutorial_markdown_url or "").strip() or self.tutorial_videos:
+            videos: list[dict[str, str]] = []
+            for titulo, url, versao in self.iter_tutorial_videos():
+                if not (url or "").strip():
+                    continue
+                videos.append({"titulo": titulo, "url": url, "versao": versao})
+            data["tutorial"] = {
+                "markdown_url": self.tutorial_markdown_url,
+                "markdown_versao": self.tutorial_markdown_versao,
+                "videos": videos,
+            }
+        digest = (self.sha256 or "").strip()
+        if digest:
+            data["sha256"] = digest
+        return data
 
 
 @dataclass
@@ -333,6 +400,16 @@ class CatalogData:
     links: LinksInfo = field(default_factory=LinksInfo)
     feedback: FeedbackInfo = field(default_factory=FeedbackInfo)
     telemetria: TelemetriaInfo = field(default_factory=TelemetriaInfo)
+    # SHA-256 opcional de catalog.json > suite.sha256. Vazio: sem essa checagem.
+    suite_sha256: str = ""
+
+    def __post_init__(self) -> None:
+        digest = (self.suite_sha256 or "").strip()
+        suite_digest = (getattr(self.suite, "sha256", "") or "").strip()
+        if not digest and suite_digest:
+            self.suite_sha256 = suite_digest
+        elif digest and not suite_digest and self.suite is not None:
+            self.suite.sha256 = digest
 
     def gerencia_by_id(self, gerencia_id: str) -> GerenciaInfo | None:
         alvo = (gerencia_id or "").strip()
@@ -361,6 +438,7 @@ class CatalogData:
                 links=self.links,
                 feedback=self.feedback,
                 telemetria=self.telemetria,
+                suite_sha256=self.suite_sha256,
             )
         g = self.gerencia_by_id(gerencia_id)
         if g is None:
@@ -377,6 +455,7 @@ class CatalogData:
                     links=self.links,
                     feedback=self.feedback,
                     telemetria=self.telemetria,
+                    suite_sha256=self.suite_sha256,
                 )
             return CatalogData(
                 apps=list(self.apps),
@@ -388,6 +467,7 @@ class CatalogData:
                 links=self.links,
                 feedback=self.feedback,
                 telemetria=self.telemetria,
+                suite_sha256=self.suite_sha256,
             )
         allowed = set(g.apps)
         apps = [a for a in self.apps if a.id in allowed]
@@ -401,6 +481,7 @@ class CatalogData:
             links=self.links,
             feedback=self.feedback,
             telemetria=self.telemetria,
+            suite_sha256=self.suite_sha256,
         )
 
 

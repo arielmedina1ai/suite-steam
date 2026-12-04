@@ -6,7 +6,7 @@ from pathlib import Path
 import flet as ft
 
 import config
-from models import AppInfo, InstallStatus
+from models import AppInfo, InstallStatus, is_newer_version
 from services.download_manager import DownloadManager, DownloadOutcome
 from services.storage import Storage
 from ui.components import app_badge, app_icon, media_src
@@ -295,7 +295,7 @@ class AppDetailView:
         return self.storage.get_state(self.app.id).status
 
     def _has_version_update(self, state) -> bool:
-        return str(state.versao or "") != str(self.app.versao or "")
+        return is_newer_version(str(self.app.versao or ""), str(state.versao or ""))
 
     def _infer_work_action(self) -> str:
         if not self.work_busy:
@@ -501,7 +501,11 @@ class AppDetailView:
         def on_progress(pct: float, msg: str) -> None:
             self._apply_progress(pct, msg)
 
-        result = self.manager.download(self.app, progress=on_progress)
+        result = self.manager.download(
+            self.app,
+            progress=on_progress,
+            expected_sha256=self.app.sha256,
+        )
         if result.outcome == DownloadOutcome.SUCCESS:
             msg = result.message or "Download concluido."
         else:

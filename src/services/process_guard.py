@@ -60,6 +60,25 @@ def pids_for_file(path: str | Path, snapshot: list[tuple[int, str, str]] | None 
     return list(dict.fromkeys(found))
 
 
+_SPREADSHEET_SUFFIXES = {".xlsx", ".xlsm", ".xls"}
+EXCEL_UPDATE_BLOCKED = "Feche a planilha no Excel antes de atualizar e tente novamente."
+
+
+def is_spreadsheet_target(path: str | Path | None = None, app: object | None = None) -> bool:
+    """Alvo .xlsx, .xlsm ou .xls. Atualizar essa planilha nao pode matar o Excel."""
+    if path:
+        suffix = Path(str(path)).suffix.lower()
+        if suffix in _SPREADSHEET_SUFFIXES:
+            return True
+    tipo = getattr(app, "tipo", None)
+    if getattr(tipo, "is_spreadsheet", False):
+        return True
+    value = getattr(tipo, "value", None)
+    if isinstance(value, str) and value.strip().lower() in {"xlsx", "xlsm", "xls"}:
+        return True
+    return False
+
+
 def running_catalog_map(
     paths_by_app_id: dict[str, str],
     snapshot: list[tuple[int, str, str]] | None = None,

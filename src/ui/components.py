@@ -115,7 +115,7 @@ def _nav_item(
                 ),
                 ft.Text(
                     label,
-                    color=config.COLOR_TEXT,
+                    color="white" if selected else config.COLOR_TEXT,
                     size=14,
                     weight=ft.FontWeight.W_600 if selected else ft.FontWeight.NORMAL,
                     expand=True,
