@@ -35,7 +35,7 @@ if __name__ == "__main__":
 
 import flet as ft
 from catalog import SharePointCatalogProvider
-from models import AppInfo, CatalogData, InstallStatus, apps_do_setor, setores_visiveis
+from models import AppInfo, CatalogData, InstallStatus, apps_do_setor, is_newer_version, setores_visiveis
 from services.catalog_check import (
     WAIT_SLICE_SECONDS,
     auto_check_day_on_open,
@@ -113,11 +113,17 @@ from services.tips import (
     load_local_tips,
     read_tips_pairs,
 )
-from services.download_manager import DownloadManager, DownloadOutcome
+from services.download_manager import DownloadManager, DownloadOutcome, download_sharepoint_file
 from services.favorites import FavoritesStore
 from services.link_favorites import LinkFavoritesStore, visible_favorite_links
 from services.preferences import PreferencesStore
-from services.process_guard import running_catalog_map, snapshot_processes, terminate_pids
+from services.process_guard import (
+    EXCEL_UPDATE_BLOCKED,
+    is_spreadsheet_target,
+    running_catalog_map,
+    snapshot_processes,
+    terminate_pids,
+)
 from services.runner import RunError, launch_file
 from services.self_update import (
     can_replace_running,
@@ -127,6 +133,7 @@ from services.self_update import (
     spawn_replace_and_relaunch,
     updates_dir,
 )
+# Os testes de sync substituem este nome. O download conferido usa download_sharepoint_file.
 from services.sharepoint_manager import baixar_do_sharepoint
 from services.storage import Storage
 from services.tutorial import form_videos_from_catalog, video_row, with_video_part
@@ -256,6 +263,8 @@ class SuiteApp:
         self.detail_notice_app_id: str | None = None
         self._exiting = False
         self._tray: TrayController | None = None
+        # None ate a bandeja responder. False: as duas falharam e o X encerra.
+        self._tray_started: bool | None = None
         self.run_error = ""
         self.opening_app_id: str | None = None
 
@@ -302,11 +311,11 @@ class SuiteApp:
         if icon_path is not None:
             self.page.window.icon = str(icon_path)
         if sys.platform.startswith("win"):
-            # Nunca desligar prevent_close se a bandeja falhar: X nao pode destruir.
-            self.page.window.prevent_close = True
             self.page.window.on_event = self._on_window_event
             self._tray = TrayController(on_show=self._show_from_tray, on_quit=self._quit_app)
-            self._tray.start()
+            self._note_tray_started(self._tray.start())
+            # Com bandeja, o X esconde. Sem bandeja nao ha menu Sair: o X encerra.
+            self.page.window.prevent_close = self._prevent_close_with_tray()
         self.page.add(self.root_row)
         if self.can_publish and hasattr(ft, "FilePicker"):
             picker = ft.FilePicker()
@@ -337,7 +346,7 @@ class SuiteApp:
                 await self.page.window.wait_until_ready_to_show()
             except Exception:
                 pass
-            self.page.window.prevent_close = True
+            self.page.window.prevent_close = self._prevent_close_with_tray()
             self.page.window.on_event = self._on_window_event
             await self._present_maximized_in_front()
         finally:
@@ -372,7 +381,10 @@ class SuiteApp:
             self.page.window.maximized = False
             return
         if kind == "CLOSE":
-            self._hide_to_tray()
+            if self._prevent_close_with_tray():
+                self._hide_to_tray()
+            else:
+                self._quit_app()
         elif kind == "MINIMIZE":
             # Janela minimizada nao esta maximizada. Limpar evita um maximize no update.
             self.page.window.maximized = False
@@ -404,12 +416,12 @@ class SuiteApp:
             pass
 
     def _apply_shown_maximized(self) -> None:
-        """Mostra a janela maximizada. Nao altera minimizar nem fechar para a bandeja."""
+        """Mostra a janela maximizada. Minimizar segue na barra. O X segue a bandeja, se ela subiu."""
         window = self.page.window
         reveal = (not window.visible) or bool(window.minimized)
         window.visible = True
         window.skip_task_bar = False
-        window.prevent_close = True
+        window.prevent_close = self._prevent_close_with_tray()
         window.minimized = False
         # Flag preso em True nao gera diff: o Flet nao chama maximize. Solta e reaplica.
         if reveal and getattr(window, "maximized", False):
@@ -485,6 +497,25 @@ class SuiteApp:
             send_pending(self._telemetry_folder_url())
         except Exception:
             pass
+
+    def _note_tray_started(self, started: object) -> None:
+        """Guarda o retorno de ``TrayController.start``.
+
+        True/False valem como vieram. None e o retorno atual da bandeja:
+        o sucesso real fica em ``started`` (Win32 ou pystray).
+        """
+        if isinstance(started, bool):
+            self._tray_started = started
+            return
+        tray = self._tray
+        self._tray_started = bool(getattr(tray, "started", False))
+
+    def _prevent_close_with_tray(self) -> bool:
+        """True: o X esconde na bandeja. False: a bandeja nao subiu e o X encerra."""
+        flag = getattr(self, "_tray_started", None)
+        if flag is None:
+            return True
+        return bool(flag)
 
     def _quit_app(self) -> None:
         self._exiting = True
@@ -935,7 +966,7 @@ class SuiteApp:
         suite = self.catalog.suite
         if not suite.available:
             return False
-        return suite.versao != config.APP_VERSION
+        return is_newer_version(suite.versao, config.APP_VERSION)
 
     def _installed_paths(self) -> dict[str, str]:
         paths: dict[str, str] = {}
@@ -3377,6 +3408,14 @@ class SuiteApp:
         if not pids and state.local_path:
             pids = running_catalog_map({app.id: state.local_path}).get(app.id, [])
         if pids:
+            if is_spreadsheet_target(state.local_path, app):
+                self.app_job_busy = False
+                self.app_job_app_id = None
+                self.app_job_progress = None
+                self.app_job_message = EXCEL_UPDATE_BLOCKED
+                self.run_error = EXCEL_UPDATE_BLOCKED
+                self._render()
+                return
             self.app_job_message = "Encerrando o aplicativo em execucao..."
             self.app_job_progress = -1.0
             self._render()
@@ -3399,7 +3438,11 @@ class SuiteApp:
             except Exception:
                 pass
 
-        result = self.manager.download(app, progress=on_progress)
+        result = self.manager.download(
+            app,
+            progress=on_progress,
+            expected_sha256=app.sha256,
+        )
         if result.outcome != DownloadOutcome.SUCCESS:
             self.app_job_busy = False
             self.app_job_app_id = None
@@ -3463,11 +3506,12 @@ class SuiteApp:
             except Exception:
                 pass
 
-        result = baixar_do_sharepoint(
+        result = download_sharepoint_file(
             link=suite.download_url,
             pasta_destino=dest_dir,
             nome_arquivo=nome_remoto,
             progress=on_progress,
+            expected_sha256=self.catalog.suite_sha256,
         )
         if not (result.ok and result.path and result.path.exists()):
             cleanup_update_artifacts()
