@@ -97,6 +97,7 @@ function Resolve-CaminhoSp([string]$caminhoSP, [string]$nomeArquivo) {
 function Get-FileByUniqueId([Guid]$uniqueGuid) {
     $serverRelativeUrl = $null
     $nomeRemoto = $null
+    $detalhe = $null
     try {
         $ctx = Get-PnPContext
         $file = $ctx.Web.GetFileById($uniqueGuid)
@@ -104,7 +105,9 @@ function Get-FileByUniqueId([Guid]$uniqueGuid) {
         $ctx.ExecuteQuery()
         $serverRelativeUrl = [string]$file.ServerRelativeUrl
         $nomeRemoto = [string]$file.Name
-    } catch { }
+    } catch {
+        $detalhe = [string]$_.Exception.Message
+    }
 
     if (-not $serverRelativeUrl) {
         try {
@@ -117,9 +120,14 @@ function Get-FileByUniqueId([Guid]$uniqueGuid) {
                 $serverRelativeUrl = [string]$meta.d.ServerRelativeUrl
                 $nomeRemoto = [string]$meta.d.Name
             }
-        } catch { }
+        } catch {
+            $rest = [string]$_.Exception.Message
+            if ($rest) {
+                if ($detalhe) { $detalhe = "$detalhe $rest" } else { $detalhe = $rest }
+            }
+        }
     }
-    return @{ Url = $serverRelativeUrl; Name = $nomeRemoto }
+    return @{ Url = $serverRelativeUrl; Name = $nomeRemoto; Error = $detalhe }
 }
 
 function Save-OpenBinaryDirect([string]$serverRelativeUrl, [string]$destino) {
@@ -154,6 +162,9 @@ foreach ($item in $itens) {
             $uniqueGuid = ConvertTo-GuidSafe ([string]$item.unique_id)
             $meta = Get-FileByUniqueId $uniqueGuid
             if (-not $meta.Url) {
+                $extra = ""
+                if ($meta.Error) { $extra = [string]$meta.Error }
+                if ($extra) { throw ("UniqueId sem ServerRelativeUrl. " + $extra) }
                 throw "UniqueId sem ServerRelativeUrl"
             }
             try {

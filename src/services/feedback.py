@@ -7,6 +7,7 @@ Um WebLogin, PowerShell sem janela, o mesmo caminho das dicas.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import shutil
 import tempfile
@@ -41,6 +42,10 @@ _SEND_ERROR = "Nao foi possivel enviar."
 _VERSION_ERROR = "Nao foi possivel atualizar a versao."
 _EMPTY_ERROR = "Escreva o feedback."
 _INVALID_ERROR = "feedback.json invalido."
+_CONFLICT_ERROR = (
+    "O feedback remoto mudou durante o envio. "
+    "O item nao foi gravado. Tente de novo."
+)
 
 ProgressCb = Callable[[float, str], None]
 
@@ -186,6 +191,78 @@ def submit_app_feedback(
     return _submit_live(item, url)
 
 
+def _call_upload_catalog_text(
+    data: dict[str, Any],
+    progress: ProgressCb | None,
+    *,
+    session: PnPWebLoginSession | None,
+    expected_fingerprint: str | None,
+) -> PublishOutcome:
+    if _accepts_keyword(_upload_catalog_text, "expected_fingerprint"):
+        return _upload_catalog_text(
+            data,
+            progress,
+            session=session,
+            expected_fingerprint=expected_fingerprint,
+        )
+    return _upload_catalog_text(data, progress, session=session)
+
+
+def _accepts_keyword(fn: Callable[..., Any], name: str) -> bool:
+    target: Callable[..., Any] = fn
+    side = getattr(fn, "side_effect", None)
+    if side is not None and callable(side):
+        target = side
+    try:
+        params = inspect.signature(target).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def _store_feedback_item(
+    item: dict[str, str],
+    read_feedback: Callable[[], tuple[str, str]],
+    upload_feedback: Callable[[str], tuple[bool, str]],
+    *,
+    mask_read_error: bool,
+) -> str:
+    """Grava o item se o SHA-256 lido ainda for o mesmo. Vazio significa ok."""
+
+    def load() -> tuple[tuple[str, Any] | None, str]:
+        raw, err = read_feedback()
+        if err:
+            return None, _READ_ERROR if mask_read_error else err
+        parsed, invalid = _parse_feedback(raw)
+        if invalid:
+            return None, invalid
+        return (raw, parsed), ""
+
+    loaded, err = load()
+    if err or loaded is None:
+        return err or _READ_ERROR
+    for attempt in range(2):
+        raw, _parsed = loaded
+        baseline = catalog_fingerprint(raw)
+        confirmed, err = load()
+        if err or confirmed is None:
+            return err or _READ_ERROR
+        raw2, parsed2 = confirmed
+        if catalog_fingerprint(raw2) != baseline:
+            loaded = confirmed
+            if attempt == 0:
+                continue
+            return _CONFLICT_ERROR
+        payload = json.dumps(append_feedback(parsed2, item), indent=2, ensure_ascii=False) + "\n"
+        ok, message = upload_feedback(payload)
+        if not ok:
+            return message or _SEND_ERROR
+        return ""
+    return _CONFLICT_ERROR
+
+
 def _submit_with_hooks(
     item: dict[str, str],
     *,
@@ -194,16 +271,14 @@ def _submit_with_hooks(
     fetch_catalog: Callable[[], tuple[str, str]],
     upload_catalog: Callable[[dict[str, Any]], tuple[bool, str]],
 ) -> FeedbackSendResult:
-    raw, err = read_feedback()
+    err = _store_feedback_item(
+        item,
+        read_feedback,
+        upload_feedback,
+        mask_read_error=True,
+    )
     if err:
-        return FeedbackSendResult(ok=False, message=_READ_ERROR)
-    parsed, invalid = _parse_feedback(raw)
-    if invalid:
-        return FeedbackSendResult(ok=False, message=invalid)
-    payload = json.dumps(append_feedback(parsed, item), indent=2, ensure_ascii=False) + "\n"
-    ok, message = upload_feedback(payload)
-    if not ok:
-        return FeedbackSendResult(ok=False, message=message or _SEND_ERROR)
+        return FeedbackSendResult(ok=False, message=err)
     return _bump_after_upload(item, fetch_catalog, upload_catalog)
 
 
@@ -232,7 +307,11 @@ def _bump_after_upload(
         after = str(updated.get("versao") or "").strip()
     if not versao or after == before:
         return FeedbackSendResult(ok=False, message=_VERSION_ERROR)
-    ok, message = upload_catalog(data)
+    remote_fp = catalog_fingerprint(text)
+    if _accepts_keyword(upload_catalog, "expected_fingerprint"):
+        ok, message = upload_catalog(data, expected_fingerprint=remote_fp)
+    else:
+        ok, message = upload_catalog(data)
     if not ok:
         return FeedbackSendResult(ok=False, message=message or _VERSION_ERROR)
     return FeedbackSendResult(ok=True, item=item, versao=versao)
@@ -325,24 +404,30 @@ def _submit_live(item: dict[str, str], url: str) -> FeedbackSendResult:
         start_err = session.start()
         if start_err:
             return FeedbackSendResult(ok=False, message=_SEND_ERROR)
-        raw, err = _download_feedback(session, url)
+        err = _store_feedback_item(
+            item,
+            lambda: _download_feedback(session, url),
+            lambda body: _upload_feedback(session, url, body),
+            mask_read_error=False,
+        )
         if err:
             return FeedbackSendResult(ok=False, message=err)
-        parsed, invalid = _parse_feedback(raw)
-        if invalid:
-            return FeedbackSendResult(ok=False, message=invalid)
-        body = json.dumps(append_feedback(parsed, item), indent=2, ensure_ascii=False) + "\n"
-        ok, message = _upload_feedback(session, url, body)
-        if not ok:
-            return FeedbackSendResult(ok=False, message=message or _SEND_ERROR)
 
         published: list[CatalogData] = []
 
         def fetch() -> tuple[str, str]:
             return fetch_remote_catalog_text(session=session)
 
-        def upload(data: dict[str, Any]) -> tuple[bool, str]:
-            outcome = _upload_catalog_text(data, None, session=session)
+        def upload(
+            data: dict[str, Any],
+            expected_fingerprint: str | None = None,
+        ) -> tuple[bool, str]:
+            outcome = _call_upload_catalog_text(
+                data,
+                None,
+                session=session,
+                expected_fingerprint=expected_fingerprint,
+            )
             if outcome.ok and outcome.catalog is not None:
                 published.append(outcome.catalog)
             return outcome.ok, outcome.message or _VERSION_ERROR
@@ -735,9 +820,14 @@ def save_feedback_pointer(
         applied = _apply(text)
         if isinstance(applied, PublishOutcome):
             return applied
-        data, _fp = applied
+        data, remote_fp = applied
         report(-1.0, "Enviando catalog.json...")
-        return _upload_catalog_text(data, report, session=session)
+        return _upload_catalog_text(
+            data,
+            report,
+            session=session,
+            expected_fingerprint=remote_fp,
+        )
     finally:
         if session is not None:
             session.close()

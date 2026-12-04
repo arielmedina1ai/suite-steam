@@ -43,10 +43,16 @@ $partes = $caminhoSP -split "/"
 $caminhoAtual = $partes[0]
 
 foreach ($parte in $partes[1..($partes.Length - 1)]) {
-    $nomeLimpo = $parte -replace '[^a-zA-Z0-9\s\-_]', '*'
-    $encontrado = Get-PnPFolderItem -FolderSiteRelativeUrl $caminhoAtual |
-                  Where-Object { $_.Name -like "*$nomeLimpo*" } |
-                  Select-Object -First 1
+    $encontrado = $null
+    $alvo = (($parte -replace '[^a-zA-Z0-9\s\-_]', '')).Trim()
+    if ($alvo) {
+        $encontrado = Get-PnPFolderItem -FolderSiteRelativeUrl $caminhoAtual |
+                      Where-Object {
+                          $nome = (([string]$_.Name -replace '[^a-zA-Z0-9\s\-_]', '')).Trim()
+                          $nome -and [string]::Equals($nome, $alvo, [System.StringComparison]::OrdinalIgnoreCase)
+                      } |
+                      Select-Object -First 1
+    }
 
     if ($encontrado) {
         $caminhoAtual = "$caminhoAtual/$($encontrado.Name)"
@@ -71,9 +77,32 @@ try {
     Write-Host "Pasta criada com sucesso!" -ForegroundColor Green
 }
 
+function Get-FileUniqueId($file) {
+    $uniqueId = $null
+    if (-not $file) { return $null }
+    try {
+        $prop = $file.UniqueId
+        if ($prop) { $uniqueId = [string]$prop }
+    } catch {
+        $uniqueId = $null
+    }
+    if (-not $uniqueId) {
+        try {
+            $ctx = Get-PnPContext
+            $ctx.Load($file.ListItemAllFields)
+            $ctx.ExecuteQuery()
+            $campo = $file.ListItemAllFields["UniqueId"]
+            if ($campo) { $uniqueId = [string]$campo }
+        } catch {
+            $uniqueId = $null
+        }
+    }
+    return $uniqueId
+}
+
 # --- FAZ O UPLOAD ---
 Write-Host "Enviando $nomeArquivo ..." -ForegroundColor Cyan
-Add-PnPFile `
+$enviado = Add-PnPFile `
     -Path $arquivoLocal `
     -Folder $caminhoAtual `
     -NewFileName $nomeArquivo
@@ -81,7 +110,12 @@ Add-PnPFile `
 # --- VERIFICA RESULTADO ---
 $arquivoSP = Get-PnPFile -Url "$caminhoAtual/$nomeArquivo" -ErrorAction SilentlyContinue
 if ($arquivoSP) {
+    $uniqueId = Get-FileUniqueId $arquivoSP
+    if (-not $uniqueId) { $uniqueId = Get-FileUniqueId $enviado }
     Write-Host "SUCESSO: Arquivo enviado para $caminhoAtual/$nomeArquivo" -ForegroundColor Green
+    if ($uniqueId) {
+        Write-Host "UNIQUEID: $uniqueId"
+    }
 } else {
     Write-Host "FALHA: Arquivo nao encontrado apos upload." -ForegroundColor Red
     exit 1

@@ -6,6 +6,7 @@ regrava um arquivo compartilhado.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import tempfile
@@ -1069,6 +1070,30 @@ def _consolidate_telemetria(
     return _consolidate_live(folder, file_link, target, progress)
 
 
+def _accepts_keyword(fn: Callable[..., Any], name: str) -> bool:
+    target: Callable[..., Any] = fn
+    side = getattr(fn, "side_effect", None)
+    if side is not None and callable(side):
+        target = side
+    try:
+        params = inspect.signature(target).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def _call_upload_catalog(
+    upload_catalog: Callable[..., tuple[bool, str, Any]],
+    data: dict[str, Any],
+    fingerprint: str,
+) -> tuple[bool, str, Any]:
+    if _accepts_keyword(upload_catalog, "expected_fingerprint"):
+        return upload_catalog(data, expected_fingerprint=fingerprint)
+    return upload_catalog(data)
+
+
 def _finish_consolidated(
     events: list[dict[str, Any]],
     names: list[str],
@@ -1118,7 +1143,10 @@ def _finish_consolidated(
     versao = bump_saved_telemetria(data)
     if not versao:
         return ConsolidateResult(ok=False, message="O catalogo nao tem o bloco telemetria.")
-    saved_ok, saved_message, catalog = upload_catalog(data)
+    from services.catalog_publish import catalog_fingerprint
+
+    remote_fp = catalog_fingerprint(text)
+    saved_ok, saved_message, catalog = _call_upload_catalog(upload_catalog, data, remote_fp)
     if not saved_ok:
         return ConsolidateResult(
             ok=False,
@@ -1127,9 +1155,14 @@ def _finish_consolidated(
     _report(progress, "Apagando lotes...")
     removed, remove_message = delete_names(list(names))
     if not removed:
+        _report(progress, "Apagando lotes de novo...")
+        removed, remove_message = delete_names(list(names))
+    if not removed:
+        left = ", ".join(str(name) for name in names)
+        detail = remove_message or "Nao foi possivel apagar os lotes."
         return ConsolidateResult(
             ok=False,
-            message=remove_message or "Nao foi possivel apagar os lotes.",
+            message=f"{detail} Lotes remanescentes: {left}.",
             versao=versao,
             catalog=catalog,
             count=len(events),
@@ -1336,8 +1369,19 @@ def _consolidate_live(
 
         saved: list[Any] = []
 
-        def upload_catalog(data: dict[str, Any]) -> tuple[bool, str, Any]:
-            outcome = _upload_catalog_text(data, progress, session=session)
+        def upload_catalog(
+            data: dict[str, Any],
+            expected_fingerprint: str | None = None,
+        ) -> tuple[bool, str, Any]:
+            if _accepts_keyword(_upload_catalog_text, "expected_fingerprint"):
+                outcome = _upload_catalog_text(
+                    data,
+                    progress,
+                    session=session,
+                    expected_fingerprint=expected_fingerprint,
+                )
+            else:
+                outcome = _upload_catalog_text(data, progress, session=session)
             if outcome.ok:
                 saved.append(outcome)
             return outcome.ok, outcome.message, outcome.catalog
@@ -1485,9 +1529,14 @@ def save_telemetria_pointer(
         applied = _apply(text)
         if isinstance(applied, PublishOutcome):
             return applied
-        data, _fp = applied
+        data, remote_fp = applied
         report(-1.0, "Enviando catalog.json...")
-        return _upload_catalog_text(data, report, session=session)
+        return _upload_catalog_text(
+            data,
+            report,
+            session=session,
+            expected_fingerprint=remote_fp,
+        )
     finally:
         if session is not None:
             session.close()

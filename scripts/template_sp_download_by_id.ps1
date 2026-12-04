@@ -108,7 +108,7 @@ if (-not $serverRelativeUrl) {
     Write-Host "  1) O UniqueId nao e de um arquivo (pode ser pasta/item)." -ForegroundColor Yellow
     Write-Host "  2) O site_url esta incompleto (confira /teams/xxx)." -ForegroundColor Yellow
     Write-Host "  3) Sem permissao no arquivo apos o login." -ForegroundColor Yellow
-    Write-Host "Alternativa: use o link de compartilhamento /:u:/r/.../catalog.json no remote_url." -ForegroundColor Yellow
+    Write-Host "Confira a permissao no arquivo e o UniqueId. Mantenha download.aspx?UniqueId=." -ForegroundColor Yellow
     exit 1
 }
 
