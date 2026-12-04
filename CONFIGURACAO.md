@@ -72,8 +72,10 @@ abertura do programa.
 O unico link sensivel necessario no PC e `catalog.remote_url` (PnP + WebLogin).
 
 `publish.users`: logins Windows (`DOMINIO\usuario` ou `usuario`), comparacao sem
-maiusculas. Lista vazia ou ausente: ninguem ve **Catalogo**. Nao use e-mail nem
-grupo do SharePoint. `publish.folder_url`: pasta raiz; na aba Publicar o Arquivo
+maiusculas. Entrada sem `DOMINIO\` (so o usuario) casa qualquer dominio com o
+mesmo nome. Para prender um dominio, grave `DOMINIO\usuario`. Lista vazia ou
+ausente: ninguem ve **Catalogo**. Nao use e-mail nem grupo do SharePoint.
+`publish.folder_url`: pasta raiz; na aba Publicar o Arquivo
 escolhe uma subpasta (ou cria uma) para o upload. Capa/icone usam a raiz, salvo
 substituicao no mesmo destino.
 O `catalog.json` continua em `catalog.remote_url`. Trocar a lista exige novo `.exe`.
@@ -598,7 +600,7 @@ notificacao (Abrir / Sair). Minimizar deixa a janela na barra de tarefas. **Inic
   processo estiver aberto, o hub encerra, instala e reabre)
 - **Catalogo** (so se o login Windows estiver em `publish.users`): abas Publicar (criar/editar apps), Estrutura (gerencias, setores, sub-setores), Links (links.json), Dicas (tips.json), Feedback (ponteiro e leitura do feedback.json) e Telemetria (registro ativo, link do arquivo e pasta do SharePoint); envio para `publish.folder_url`
 - Barra de progresso com percentual durante download/update (indeterminado no WebLogin)
-- **Enviar para SharePoint** (se houver `upload_url`)
+- `upload_url` e a pasta de destino na aba Publicar do Catalogo
 - **Desinstalar**
 
 Arquivos dos apps: `%LOCALAPPDATA%/<app.data_dir>/apps/<id>/`
@@ -630,6 +632,11 @@ apaga essas pastas antes de o PyInstaller abrir a imagem.
 | `settings.json` do build | **Dentro** do bundle (congelado no pack) |
 | Assets / scripts PnP | Dentro do bundle |
 | Apps, favoritos, cache, telemetria.jsonl | `%LOCALAPPDATA%/<app.data_dir>/` |
+| `build_date.txt` | Dentro do bundle; entra no rotulo do `.exe` |
+
+O pack grava `build_date.txt` com a data local e embute esse arquivo no `.exe`.
+No pacote, o rotulo da janela mostra `v{versao} - dd/mm/yyyy`. A data muda de
+proposito entre packs do mesmo commit; ela nao sai do rotulo.
 
 Override opcional: se existir `settings.json` **ao lado** do `.exe`, ele tem prioridade
 sobre o embutido (util para suporte; nao e o fluxo normal).

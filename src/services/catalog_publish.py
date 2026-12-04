@@ -26,6 +26,7 @@ from services.tutorial import (
 )
 from services.sharepoint_manager import (
     PnPWebLoginSession,
+    _format_unique_id,
     baixar_do_sharepoint,
     enviar_para_sharepoint,
     enviar_por_unique_id,
@@ -328,6 +329,21 @@ def bump_media_version(value: str) -> str:
     return "2"
 
 
+def publish_app_id_rejected(app_id: str) -> bool:
+    """Recusa id vazio, ``.``, ``..`` ou com barra. Slug normal segue valido."""
+    raw = (app_id or "").strip()
+    if not raw or raw in {".", ".."}:
+        return True
+    return "/" in raw or "\\" in raw
+
+
+def download_aspx_file_url(site_url: str, unique_id: str) -> str:
+    """Ponteiro de arquivo. Pasta de destino nao usa este formato."""
+    guid = _format_unique_id(unique_id)
+    site = (site_url or "").rstrip("/")
+    return f"{site}/_layouts/15/download.aspx?UniqueId={guid}"
+
+
 def sharing_url(site_url: str, caminho_sp: str, filename: str, kind: str) -> str:
     marker = {"file": "u", "sheet": "x", "image": "i"}.get(kind, "u")
     parsed = urlparse(site_url)
@@ -524,7 +540,7 @@ def _upload_named(
     folder_url: str,
     progress: ProgressCb | None,
     session: PnPWebLoginSession | None = None,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, str]:
     staged = _copy_named(local, dest_name)
     try:
         result = enviar_para_sharepoint(
@@ -534,7 +550,7 @@ def _upload_named(
             progress=progress,
             session=session,
         )
-        return result.ok, result.message
+        return result.ok, result.message, (result.unique_id or "").strip()
     finally:
         try:
             shutil.rmtree(staged.parent, ignore_errors=True)
@@ -583,20 +599,28 @@ def _relocate_catalog_file(
         return None, result.message or "Falha ao mover arquivo no SharePoint."
     if result.skipped:
         return None, ""
-    name = (result.remote_name or "").strip()
-    if not name:
-        try:
-            info = parsear_link_sharepoint(raw)
-            name = str(info.get("nome_arquivo") or "").strip()
-        except ValueError:
-            name = ""
-    if not name:
-        return None, "Nao foi possivel determinar o nome do arquivo apos mover."
+    _ = kind
+    uid = (result.unique_id or "").strip()
+    if uid:
+        stored, err = _stored_file_url(dest_folder, uid)
+        if err or not stored:
+            return None, err or "Nao foi possivel obter o UniqueId apos mover."
+        return stored, ""
+    kept = _pasted_unique_id_url(raw)
+    if kept:
+        return kept, ""
+    return None, "Nao foi possivel obter o UniqueId apos mover."
+
+
+def _stored_file_url(dest_folder: str, unique_id: str) -> tuple[str | None, str]:
+    guid = (unique_id or "").strip()
+    if not guid:
+        return None, "Upload sem UniqueId."
     try:
         meta = _folder_info(dest_folder)
     except ValueError as exc:
         return None, str(exc)
-    return sharing_url(meta["site_url"], meta["caminho_sp"], name, kind), ""
+    return download_aspx_file_url(meta["site_url"], guid), ""
 
 
 def replace_existing_file(
@@ -772,6 +796,9 @@ def publish_app(
     nome = (form.nome or "").strip()
     if not nome:
         return PublishOutcome(ok=False, message="Informe o nome do aplicativo.")
+    editing = (form.editing_id or "").strip()
+    if editing and publish_app_id_rejected(editing):
+        return PublishOutcome(ok=False, message="Id do aplicativo invalido.")
     is_new = not (form.editing_id or "").strip()
     app_path = Path(form.app_path) if form.app_path else None
     pasted_download = catalog_http_url(form.current_download)
@@ -837,6 +864,8 @@ def publish_app(
             if isinstance(item, dict)
         }
         app_id = (form.editing_id or "").strip() or unique_app_id(nome, existing_ids)
+        if publish_app_id_rejected(app_id):
+            return PublishOutcome(ok=False, message="Id do aplicativo invalido.")
         current: dict[str, Any] = {}
         for item in data.get("apps") or []:
             if isinstance(item, dict) and str(item.get("id") or "").strip() == app_id:
@@ -877,21 +906,15 @@ def publish_app(
 
         def _put_to(local: Path, dest_name: str, dest_folder_url: str, kind: str, msg: str) -> tuple[bool, str]:
             report(-1.0, msg)
-            ok, message = _upload_named(
+            ok, message, unique_id = _upload_named(
                 local, dest_name, dest_folder_url, report, session=session
             )
             if not ok:
                 return False, message
-            try:
-                meta = _folder_info(dest_folder_url)
-            except ValueError as exc:
-                return False, str(exc)
-            url = sharing_url(
-                meta["site_url"],
-                meta["caminho_sp"],
-                dest_name,
-                kind,
-            )
+            url, err = _stored_file_url(dest_folder_url, unique_id)
+            if err or not url:
+                return False, err or "Upload sem UniqueId."
+            _ = kind
             return True, url
 
         pasted_download = catalog_http_url(form.current_download)
@@ -1089,6 +1112,7 @@ class PendingSharePointDelete:
     app_id: str
     folder_files: list[str]
     upload_url: str
+    remote_fingerprint: str = ""
 
 
 def _same_folder_url(left: str, right: str) -> bool:
@@ -1193,7 +1217,12 @@ def complete_prepared_app_delete(
                 )
         remove_app_entry(pending.data, pending.app_id)
         report(-1.0, "Enviando catalog.json...")
-        return _upload_catalog_text(pending.data, report, session=session)
+        return _upload_catalog_text(
+            pending.data,
+            report,
+            session=session,
+            expected_fingerprint=pending.remote_fingerprint or None,
+        )
     finally:
         session.close()
 
@@ -1284,6 +1313,7 @@ def prepare_sharepoint_app_delete(
             app_id=alvo,
             folder_files=names,
             upload_url=upload_url,
+            remote_fingerprint=remote_fp,
         )
         session = None
         return pending, None
@@ -1372,7 +1402,12 @@ def delete_catalog_app(
 
         remove_app_entry(data, alvo)
         report(-1.0, "Enviando catalog.json...")
-        return _upload_catalog_text(data, report, session=session)
+        return _upload_catalog_text(
+            data,
+            report,
+            session=session,
+            expected_fingerprint=remote_fp,
+        )
     finally:
         if session is not None:
             session.close()
@@ -1426,7 +1461,23 @@ def _upload_catalog_text(
     data: dict[str, Any],
     progress: ProgressCb | None,
     session: PnPWebLoginSession | None = None,
+    expected_fingerprint: str | None = None,
 ) -> PublishOutcome:
+    if expected_fingerprint:
+        text, err = fetch_remote_catalog_text(progress=progress, session=session)
+        if err:
+            return PublishOutcome(ok=False, message=err)
+        remote_fp = catalog_fingerprint(text)
+        if remote_fp != expected_fingerprint:
+            return PublishOutcome(
+                ok=False,
+                conflict=True,
+                message=(
+                    "O catalogo remoto mudou desde que esta tela abriu. "
+                    "Reabra Publicar e tente de novo."
+                ),
+                fingerprint=remote_fp,
+            )
     new_text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     with tempfile.NamedTemporaryFile(
         mode="w",
@@ -1606,7 +1657,12 @@ def save_catalog_structure(
         data["setores"] = setores_out
 
         report(-1.0, "Enviando catalog.json...")
-        return _upload_catalog_text(data, report, session=session)
+        return _upload_catalog_text(
+            data,
+            report,
+            session=session,
+            expected_fingerprint=remote_fp,
+        )
     finally:
         if session is not None:
             session.close()
@@ -1670,14 +1726,12 @@ def _upload_tips_document(
             dest = (form.dest_folder or "").strip() or (config.PUBLISH_FOLDER_URL or "").strip()
             if not dest:
                 return False, "Informe a pasta de destino do tips.json.", ""
-            ok, message = _upload_named(local, filename, dest, progress, session=session)
+            ok, message, unique_id = _upload_named(local, filename, dest, progress, session=session)
             if not ok:
                 return False, message or "Falha ao enviar tips.json.", ""
-            try:
-                meta = _folder_info(dest)
-            except ValueError as exc:
-                return False, str(exc), ""
-            url = sharing_url(meta["site_url"], meta["caminho_sp"], filename, "file")
+            url, err = _stored_file_url(dest, unique_id)
+            if err or not url:
+                return False, err or "Upload sem UniqueId.", ""
             return True, "", url
 
         url = (form.url or "").strip()
@@ -1692,9 +1746,14 @@ def _upload_tips_document(
         except ValueError as exc:
             return False, str(exc), ""
         nome = existing_remote_filename(url, filename)
-        ok, message = _upload_named(local, nome, folder_url, progress, session=session)
+        ok, message, unique_id = _upload_named(local, nome, folder_url, progress, session=session)
         if not ok:
             return False, message or "Falha ao enviar tips.json.", ""
+        if (unique_id or "").strip():
+            stored, err = _stored_file_url(folder_url, unique_id)
+            if err or not stored:
+                return False, err or "Upload sem UniqueId.", ""
+            return True, "", stored
         return True, "", url
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -1803,7 +1862,12 @@ def save_dicas(
             )
         publish_dicas_block(data, url=url or form.url, uploaded=True)
         report(-1.0, "Enviando catalog.json...")
-        outcome = _upload_catalog_text(data, report, session=session)
+        outcome = _upload_catalog_text(
+            data,
+            report,
+            session=session,
+            expected_fingerprint=remote_fp,
+        )
         if outcome.ok and outcome.catalog is not None:
             try:
                 store_local_tips(form.pairs, outcome.catalog.dicas.versao)
@@ -1856,14 +1920,12 @@ def _upload_links_document(
             dest = (form.dest_folder or "").strip() or (config.PUBLISH_FOLDER_URL or "").strip()
             if not dest:
                 return False, "Informe a pasta de destino do links.json.", ""
-            ok, message = _upload_named(local, filename, dest, progress, session=session)
+            ok, message, unique_id = _upload_named(local, filename, dest, progress, session=session)
             if not ok:
                 return False, message or "Falha ao enviar links.json.", ""
-            try:
-                meta = _folder_info(dest)
-            except ValueError as exc:
-                return False, str(exc), ""
-            url = sharing_url(meta["site_url"], meta["caminho_sp"], filename, "file")
+            url, err = _stored_file_url(dest, unique_id)
+            if err or not url:
+                return False, err or "Upload sem UniqueId.", ""
             return True, "", url
 
         url = (form.url or "").strip()
@@ -1878,9 +1940,14 @@ def _upload_links_document(
         except ValueError as exc:
             return False, str(exc), ""
         nome = existing_remote_filename(url, filename)
-        ok, message = _upload_named(local, nome, folder_url, progress, session=session)
+        ok, message, unique_id = _upload_named(local, nome, folder_url, progress, session=session)
         if not ok:
             return False, message or "Falha ao enviar links.json.", ""
+        if (unique_id or "").strip():
+            stored, err = _stored_file_url(folder_url, unique_id)
+            if err or not stored:
+                return False, err or "Upload sem UniqueId.", ""
+            return True, "", stored
         return True, "", url
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -1999,7 +2066,12 @@ def save_links(
             )
         publish_links_block(data, url=url or form.url, uploaded=True)
         report(-1.0, "Enviando catalog.json...")
-        outcome = _upload_catalog_text(data, report, session=session)
+        outcome = _upload_catalog_text(
+            data,
+            report,
+            session=session,
+            expected_fingerprint=remote_fp,
+        )
         return _store_published_links(form, outcome)
     finally:
         if session is not None:

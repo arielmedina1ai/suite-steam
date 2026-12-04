@@ -1,7 +1,7 @@
 {
   "suite": {
     "versao": "0.2.0",
-    "download_url": "https://empresa.sharepoint.com/:u:/r/sites/seu-site/Documentos%20Compartilhados/SuiteApps.exe"
+    "download_url": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=11111111-1111-1111-1111-111111111111"
   },
   "dicas": {
     "url": "https://empresa.sharepoint.com/teams/seu-time/_layouts/15/download.aspx?UniqueId=...",
@@ -75,21 +75,21 @@
       "descricao": "Planilha automatizada para consolidacao e analise dos dados de producao do setor.",
       "setor": "setor-1",
       "sub_setor": "sub-producao",
-      "imagem": "https://empresa.sharepoint.com/:i:/r/sites/seu-site/Documentos%20Compartilhados/imagens/relatorio-producao.png",
+      "imagem": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=22222222-2222-2222-2222-222222222222",
       "imagem_versao": "1",
-      "icone": "https://empresa.sharepoint.com/:i:/r/sites/seu-site/Documentos%20Compartilhados/icones/relatorio-producao.png",
+      "icone": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=33333333-3333-3333-3333-333333333333",
       "icone_versao": "1",
       "tipo": "xlsm",
-      "download_url": "https://empresa.sharepoint.com/:x:/r/sites/seu-site/Documentos%20Compartilhados/relatorio-producao.xlsm",
+      "download_url": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=44444444-4444-4444-4444-444444444444",
       "upload_url": "https://empresa.sharepoint.com/sites/seu-site/Documentos%20Compartilhados/Forms/AllItems.aspx?id=%2Fsites%2Fseu-site%2FDocumentos%20Compartilhados%2Fpasta-envio",
       "versao": "1.2.0",
       "tutorial": {
-        "markdown_url": "https://empresa.sharepoint.com/:u:/r/sites/seu-site/Documentos%20Compartilhados/tutoriais/relatorio-producao.md",
+        "markdown_url": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=55555555-5555-5555-5555-555555555555",
         "markdown_versao": "1",
         "videos": [
           {
             "titulo": "Como instalar",
-            "url": "https://empresa.sharepoint.com/:u:/r/sites/seu-site/Documentos%20Compartilhados/tutoriais/instalar.mp4",
+            "url": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=66666666-6666-6666-6666-666666666666",
             "versao": "1"
           }
         ]
@@ -101,12 +101,12 @@
       "descricao": "Aplicativo desktop para acompanhamento do status dos ativos operacionais.",
       "setor": "setor-2",
       "sub_setor": "sub-ativos",
-      "imagem": "https://empresa.sharepoint.com/:i:/r/sites/seu-site/Documentos%20Compartilhados/imagens/monitor-ativos.png",
+      "imagem": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=77777777-7777-7777-7777-777777777777",
       "imagem_versao": "1",
-      "icone": "https://empresa.sharepoint.com/:i:/r/sites/seu-site/Documentos%20Compartilhados/icones/monitor-ativos.png",
+      "icone": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=88888888-8888-8888-8888-888888888888",
       "icone_versao": "1",
       "tipo": "exe",
-      "download_url": "https://empresa.sharepoint.com/:u:/r/sites/seu-site/Documentos%20Compartilhados/monitor-ativos.exe",
+      "download_url": "https://empresa.sharepoint.com/sites/seu-site/_layouts/15/download.aspx?UniqueId=99999999-9999-9999-9999-999999999999",
       "versao": "2.0.1"
     }
   ]

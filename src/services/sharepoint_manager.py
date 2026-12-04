@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 import config
+from services.diagnostic_log import record_failure
 
 ProgressCb = Callable[[float, str], None]
 
@@ -106,6 +108,7 @@ class SharePointResult:
     skipped: bool = False
     remote_name: str = ""
     files: list[str] = field(default_factory=list)
+    unique_id: str = ""
 
 
 @dataclass
@@ -293,6 +296,61 @@ def parsear_link_pasta_sharepoint(url: str) -> dict:
     raise ValueError(f"Formato de URL do SharePoint nao reconhecido: {url}")
 
 
+def _escape_ps_double_quoted(value: str) -> str:
+    """Escapa um valor que entra em string dupla do PowerShell.
+
+    Recusa quebra de linha antes de gravar o .ps1. Dentro das aspas,
+    crase, aspas duplas e ``$`` viram literais (`` `` ``, `` `" ``, `` `$ ``).
+    """
+    text = value or ""
+    if "\r" in text or "\n" in text:
+        raise ValueError(
+            "Valor com quebra de linha nao pode entrar no script PowerShell."
+        )
+    return text.replace("`", "``").replace('"', '`"').replace("$", "`$")
+
+
+def _fill_ps_template(script: str, replacements: dict[str, str]) -> str:
+    filled = script
+    for key, value in replacements.items():
+        filled = filled.replace(key, _escape_ps_double_quoted(value))
+    return filled
+
+
+_UNIQUE_LINE = re.compile(r"(?im)^UNIQUEID:\s*(\S+)")
+
+
+def _unique_id_from_log(log: str) -> str:
+    match = _UNIQUE_LINE.search(log or "")
+    if not match:
+        return ""
+    return _format_unique_id(match.group(1))
+
+
+def _unique_id_from_ack(ack: dict[str, Any]) -> str:
+    raw = ack.get("unique_id")
+    if raw is None or str(raw).strip() == "":
+        raw = ack.get("UniqueId")
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return _format_unique_id(text)
+
+
+def _note_failure(operation: str, message: str) -> None:
+    record_failure(operation, message)
+
+
+def _fail_text(operation: str, message: str) -> str:
+    _note_failure(operation, message)
+    return message
+
+
+def _fail(operation: str, message: str, **kwargs: Any) -> SharePointResult:
+    _note_failure(operation, message)
+    return SharePointResult(ok=False, message=message, **kwargs)
+
+
 def _run_templated_ps1(
     template: Path,
     replacements: dict[str, str],
@@ -301,9 +359,7 @@ def _run_templated_ps1(
     if not template.exists():
         raise FileNotFoundError(f"Template nao encontrado: {template}")
 
-    script = template.read_text(encoding="utf-8")
-    for key, value in replacements.items():
-        script = script.replace(key, value)
+    script = _fill_ps_template(template.read_text(encoding="utf-8"), replacements)
 
     # UTF-8 BOM necessario para PS 5.1 ler acentos corretamente
     with tempfile.NamedTemporaryFile(
@@ -345,14 +401,23 @@ class PnPWebLoginSession:
 
     def start(self) -> str:
         if not self.site_url:
-            return "site_url vazio para WebLogin."
+            return _fail_text("pnp-start", "site_url vazio para WebLogin.")
         template = _template_session()
         if not template.exists():
-            return f"Template nao encontrado: {template}"
+            return _fail_text("pnp-start", f"Template nao encontrado: {template}")
         self._dir = Path(tempfile.mkdtemp(prefix="suite-pnp-"))
-        script = template.read_text(encoding="utf-8")
-        script = script.replace("{{SITE_URL}}", self.site_url)
-        script = script.replace("{{CONTROL_DIR}}", str(self._dir))
+        try:
+            script = _fill_ps_template(
+                template.read_text(encoding="utf-8"),
+                {
+                    "{{SITE_URL}}": self.site_url,
+                    "{{CONTROL_DIR}}": str(self._dir),
+                },
+            )
+        except ValueError as exc:
+            shutil.rmtree(self._dir, ignore_errors=True)
+            self._dir = None
+            return _fail_text("pnp-start", str(exc))
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".ps1", delete=False, encoding="utf-8-sig"
         ) as tmp:
@@ -374,16 +439,16 @@ class PnPWebLoginSession:
                 **popen_kwargs,
             )
         except Exception as exc:
-            return f"Falha ao iniciar PowerShell: {exc}"
+            return _fail_text("pnp-start", f"Falha ao iniciar PowerShell: {exc}")
         ready = self._dir / "ready.txt"
         deadline = time.time() + 300
         while time.time() < deadline:
             if ready.is_file():
                 return ""
             if self._proc.poll() is not None:
-                return "PowerShell encerrou antes do WebLogin."
+                return _fail_text("pnp-start", "PowerShell encerrou antes do WebLogin.")
             time.sleep(0.2)
-        return "Tempo esgotado aguardando o WebLogin."
+        return _fail_text("pnp-start", "Tempo esgotado aguardando o WebLogin.")
 
     def close(self) -> None:
         proc = self._proc
@@ -440,6 +505,7 @@ class PnPWebLoginSession:
 
     def _send(self, payload: dict[str, Any], timeout: float = 600) -> dict[str, Any]:
         if self._dir is None or self._proc is None:
+            _note_failure("pnp", "Sessao PnP nao iniciada.")
             return {"ok": False, "error": "Sessao PnP nao iniciada."}
         ack = self._dir / "ack.json"
         cmd = self._dir / "cmd.json"
@@ -465,11 +531,16 @@ class PnPWebLoginSession:
                 except OSError:
                     pass
                 if not isinstance(data, dict):
+                    _note_failure("pnp", "ack invalido")
                     return {"ok": False, "error": "ack invalido"}
+                if not data.get("ok"):
+                    _note_failure("pnp", str(data.get("error") or "Falha na operacao SharePoint."))
                 return data
             if self._proc.poll() is not None:
+                _note_failure("pnp", "PowerShell encerrou no meio da operacao.")
                 return {"ok": False, "error": "PowerShell encerrou no meio da operacao."}
             time.sleep(0.1)
+        _note_failure("pnp", "Tempo esgotado na operacao SharePoint.")
         return {"ok": False, "error": "Tempo esgotado na operacao SharePoint."}
 
     def download(
@@ -525,7 +596,12 @@ class PnPWebLoginSession:
             }
         )
         if ack.get("ok"):
-            return SharePointResult(ok=True, path=arquivo, message="Upload concluido.")
+            return SharePointResult(
+                ok=True,
+                path=arquivo,
+                message="Upload concluido.",
+                unique_id=_unique_id_from_ack(ack),
+            )
         return SharePointResult(ok=False, message=str(ack.get("error") or "Falha no upload."))
 
     def upload_unique_id(
@@ -570,7 +646,12 @@ class PnPWebLoginSession:
             }
         )
         if ack.get("ok"):
-            return SharePointResult(ok=True, path=arquivo, message="Upload concluido.")
+            return SharePointResult(
+                ok=True,
+                path=arquivo,
+                message="Upload concluido.",
+                unique_id=_unique_id_from_ack(ack),
+            )
         return SharePointResult(ok=False, message=str(ack.get("error") or "Falha no upload."))
 
     def delete_remote(self, file_url: str) -> SharePointResult:
@@ -682,6 +763,7 @@ class PnPWebLoginSession:
                 message="Arquivo movido no SharePoint.",
                 skipped=bool(ack.get("skipped")),
                 remote_name=str(ack.get("name") or "").strip(),
+                unique_id=_unique_id_from_ack(ack),
             )
         return SharePointResult(
             ok=False,
@@ -861,6 +943,8 @@ def baixar_varios_do_sharepoint(
                             errors[rid] = "Marcado ok, mas arquivo local ausente."
                 else:
                     errors[rid] = str(row.get("error") or "falha no download")
+        except ValueError as exc:
+            errors["_batch_"] = str(exc)
         except FileNotFoundError as exc:
             errors["_batch_"] = str(exc)
         except Exception as exc:
@@ -879,6 +963,11 @@ def baixar_varios_do_sharepoint(
         progress(1.0, f"Lote concluido: {ok_count}/{total} arquivo(s).")
 
     all_ok = ok_count == total and not errors
+    if errors:
+        _note_failure(
+            "download-lote",
+            "; ".join(f"{key}: {value}" for key, value in errors.items()),
+        )
     return SharePointBatchResult(
         ok=all_ok or ok_count > 0,
         message=f"Lote: {ok_count}/{total} arquivo(s) baixados.",
@@ -995,10 +1084,12 @@ def baixar_do_sharepoint(
                 },
                 progress=progress,
             )
+    except ValueError as exc:
+        return _fail("download", str(exc))
     except FileNotFoundError as exc:
-        return SharePointResult(ok=False, message=str(exc))
+        return _fail("download", str(exc))
     except Exception as exc:
-        return SharePointResult(ok=False, message=f"Falha ao executar PowerShell: {exc}")
+        return _fail("download", f"Falha ao executar PowerShell: {exc}")
 
     log = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
     caminho_completo = _resolve_downloaded_path(pasta_final, nome_final, log)
@@ -1015,9 +1106,9 @@ def baixar_do_sharepoint(
         )
 
     detail = log or f"returncode={code}"
-    return SharePointResult(
-        ok=False,
-        message=f"Arquivo nao encontrado apos o download. {detail}",
+    return _fail(
+        "download",
+        f"Arquivo nao encontrado apos o download. {detail}",
         stdout=log,
     )
 
@@ -1063,10 +1154,12 @@ def enviar_para_sharepoint(
             },
             progress=progress,
         )
+    except ValueError as exc:
+        return _fail("upload", str(exc))
     except FileNotFoundError as exc:
-        return SharePointResult(ok=False, message=str(exc))
+        return _fail("upload", str(exc))
     except Exception as exc:
-        return SharePointResult(ok=False, message=f"Falha ao executar PowerShell: {exc}")
+        return _fail("upload", f"Falha ao executar PowerShell: {exc}")
 
     log = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
     if code == 0:
@@ -1077,11 +1170,12 @@ def enviar_para_sharepoint(
             path=arquivo,
             message="Upload concluido.",
             stdout=log,
+            unique_id=_unique_id_from_log(log),
         )
 
-    return SharePointResult(
-        ok=False,
-        message=f"Falha no upload. {log or f'returncode={code}'}",
+    return _fail(
+        "upload",
+        f"Falha no upload. {log or f'returncode={code}'}",
         stdout=log,
     )
 
@@ -1117,18 +1211,20 @@ def enviar_por_unique_id(
             },
             progress=progress,
         )
+    except ValueError as exc:
+        return _fail("upload", str(exc))
     except FileNotFoundError as exc:
-        return SharePointResult(ok=False, message=str(exc))
+        return _fail("upload", str(exc))
     except Exception as exc:
-        return SharePointResult(ok=False, message=f"Falha ao executar PowerShell: {exc}")
+        return _fail("upload", f"Falha ao executar PowerShell: {exc}")
     log = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
     if code == 0:
         if progress:
             progress(1.0, "Upload concluido")
         return SharePointResult(ok=True, path=arquivo, message="Upload concluido.", stdout=log)
-    return SharePointResult(
-        ok=False,
-        message=f"Falha no upload. {log or f'returncode={code}'}",
+    return _fail(
+        "upload",
+        f"Falha no upload. {log or f'returncode={code}'}",
         stdout=log,
     )
 
@@ -1161,18 +1257,24 @@ def listar_pastas_sharepoint(
             },
             progress=progress,
         )
+    except ValueError as exc:
+        try:
+            os.unlink(out_file)
+        except OSError:
+            pass
+        return [], _fail_text("listar-pastas", str(exc))
     except FileNotFoundError as exc:
         try:
             os.unlink(out_file)
         except OSError:
             pass
-        return [], str(exc)
+        return [], _fail_text("listar-pastas", str(exc))
     except Exception as exc:
         try:
             os.unlink(out_file)
         except OSError:
             pass
-        return [], f"Falha ao listar pastas: {exc}"
+        return [], _fail_text("listar-pastas", f"Falha ao listar pastas: {exc}")
     log = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
     names: list[str] = []
     try:
@@ -1195,5 +1297,8 @@ def listar_pastas_sharepoint(
     except OSError:
         pass
     if code != 0 and not names:
-        return [], log or f"Falha ao listar pastas (returncode={code})."
+        return [], _fail_text(
+            "listar-pastas",
+            log or f"Falha ao listar pastas (returncode={code}).",
+        )
     return names, ""
