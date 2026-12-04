@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import config
+from services.cmd_quote import CmdPathError, cmd_prefix_line, quote_cmd_path
 from services.sharepoint_manager import parsear_link_sharepoint
 
 _PYI_ENV_KEYS = (
@@ -212,17 +213,20 @@ def spawn_replace_and_relaunch(new_exe: Path) -> str:
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
         updates = str((config.USER_DATA_DIR / "updates").resolve())
-        subprocess.Popen(
+        # call evita o cmd tirar as aspas quando o resto da linha comeca com ".
+        # Os caminhos entram citados; o corpo do .cmd continua com %~1.
+        line = " ".join(
             [
-                "cmd.exe",
-                "/d",
-                "/c",
-                helper,
+                cmd_prefix_line(["cmd.exe", "/d", "/c", "call"]),
+                quote_cmd_path(helper),
                 str(os.getpid()),
-                str(src),
-                str(dest),
-                updates,
-            ],
+                quote_cmd_path(str(src)),
+                quote_cmd_path(str(dest)),
+                quote_cmd_path(updates),
+            ]
+        )
+        subprocess.Popen(
+            line,
             cwd=str(dest.parent),
             env=env,
             close_fds=True,
@@ -230,7 +234,10 @@ def spawn_replace_and_relaunch(new_exe: Path) -> str:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            shell=False,
         )
+    except CmdPathError:
+        return "Caminho invalido."
     except OSError as exc:
         return f"Nao foi possivel iniciar a troca do executavel: {exc}"
     return ""

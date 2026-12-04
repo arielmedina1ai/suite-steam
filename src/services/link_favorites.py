@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import config
+from services.atomic_json import atomic_write_json
 from models import LinkGroup, LinkItem
 from services.favorites import apply_visible_order, order_after_drop
 
@@ -41,10 +42,7 @@ class LinkFavoritesStore:
         return seen
 
     def _save(self) -> None:
-        self.path.write_text(
-            json.dumps({"urls": self._urls}, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        atomic_write_json(self.path, {"urls": self._urls})
 
     def list_urls(self) -> list[str]:
         return list(self._urls)

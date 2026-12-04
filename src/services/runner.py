@@ -8,6 +8,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from services.cmd_quote import cmd_prefix_line, quote_cmd_path
+
 
 class RunError(Exception):
     pass
@@ -50,10 +52,15 @@ def launch_file(
                     cwd=str(p.parent),
                 )
             else:
-                # start /wait: fica vivo enquanto o app associado estiver aberto
+                # start /wait: fica vivo enquanto o app associado estiver aberto.
+                # O titulo vazio "" continua no prefixo. O caminho vai citado
+                # para o cmd, fora do list2cmdline, sem shell=True.
+                line = cmd_prefix_line(["cmd.exe", "/c", "start", "/wait", ""])
+                line = line + " " + quote_cmd_path(str(p))
                 popen = subprocess.Popen(
-                    ["cmd.exe", "/c", "start", "/wait", "", str(p)],
+                    line,
                     cwd=str(p.parent),
+                    shell=False,
                 )
         elif sys.platform == "darwin":
             popen = subprocess.Popen(["open", str(p)])
