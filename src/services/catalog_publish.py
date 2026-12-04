@@ -263,12 +263,17 @@ def catalog_fingerprint(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
+def read_catalog_text(path: Path) -> str:
+    """Le catalog.json tirando o BOM, para o parse e o fingerprint usarem o mesmo texto."""
+    return Path(path).read_text(encoding="utf-8-sig")
+
+
 def fingerprint_cache_file() -> str:
     path = config.CATALOG_CACHE_FILE
     if not path.exists():
         return ""
     try:
-        return catalog_fingerprint(path.read_text(encoding="utf-8"))
+        return catalog_fingerprint(read_catalog_text(path))
     except OSError:
         return ""
 
@@ -701,7 +706,7 @@ def fetch_remote_catalog_text(
     if not (result.ok and result.path and result.path.exists()):
         return "", result.message or "Falha ao ler o catalogo remoto."
     try:
-        text = result.path.read_text(encoding="utf-8")
+        text = read_catalog_text(result.path)
     except OSError as exc:
         return "", str(exc)
     if text.lstrip().startswith("<"):
@@ -766,6 +771,52 @@ def apply_gerencia_change(
         if gid == new_id and app_id not in apps:
             apps.append(app_id)
         item["apps"] = apps
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _stamp_published_sha256(
+    data: dict[str, Any],
+    app_id: str,
+    current: dict[str, Any],
+    download_url: str,
+    uploaded: Path | None,
+) -> None:
+    """Atualiza o hash do item no mesmo save.
+
+    Mesma URL e sem arquivo novo: o campo fica como estava.
+    Arquivo enviado e hash anterior: grava o SHA-256 desses bytes.
+    URL nova sem arquivo local, ou campo que ja era vazio: tira o hash.
+    Sem o campo, o download segue sem checagem. Nao ha gate de cabecalho.
+    """
+    apps = data.get("apps")
+    if not isinstance(apps, list):
+        return
+    item = next(
+        (
+            candidate
+            for candidate in apps
+            if isinstance(candidate, dict) and str(candidate.get("id") or "").strip() == app_id
+        ),
+        None,
+    )
+    if item is None:
+        return
+    previous = str(current.get("sha256") or "").strip()
+    previous_url = str(current.get("download_url") or "").strip()
+    new_url = (download_url or "").strip()
+    if uploaded is None and new_url == previous_url:
+        return
+    if uploaded is not None and previous:
+        item["sha256"] = _file_sha256(uploaded)
+        return
+    item.pop("sha256", None)
 
 
 def upsert_app_entry(data: dict[str, Any], entry: dict[str, Any]) -> None:
@@ -1043,8 +1094,30 @@ def publish_app(
             old_gerencia_id=form.original_gerencia_id if not is_new else "",
             new_gerencia_id=form.gerencia_id,
         )
+        _stamp_published_sha256(
+            data,
+            app_id,
+            current,
+            download_url,
+            app_path if app_path is not None and app_path.is_file() else None,
+        )
 
         report(-1.0, "Enviando catalog.json...")
+        if expected_fingerprint:
+            fresh, fresh_err = fetch_remote_catalog_text(progress=report, session=session)
+            if fresh_err:
+                return PublishOutcome(ok=False, message=fresh_err)
+            fresh_fp = catalog_fingerprint(fresh)
+            if fresh_fp != expected_fingerprint:
+                return PublishOutcome(
+                    ok=False,
+                    conflict=True,
+                    message=(
+                        "O catalogo remoto mudou desde que esta tela abriu. "
+                        "Reabra Publicar e tente de novo."
+                    ),
+                    fingerprint=fresh_fp,
+                )
         new_text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
         with tempfile.NamedTemporaryFile(
             mode="w",

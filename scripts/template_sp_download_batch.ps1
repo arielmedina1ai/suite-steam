@@ -80,10 +80,16 @@ function Resolve-CaminhoSp([string]$caminhoSP, [string]$nomeArquivo) {
 
     if ($partasPasta.Length -gt 1) {
         foreach ($parte in $partasPasta[1..($partasPasta.Length - 1)]) {
-            $nomeLimpo = $parte -replace '[^a-zA-Z0-9\s\-_]', '*'
-            $encontrado = Get-PnPFolderItem -FolderSiteRelativeUrl $caminhoAtual |
-                          Where-Object { $_.Name -like "*$nomeLimpo*" } |
-                          Select-Object -First 1
+            $encontrado = $null
+            $alvo = (($parte -replace '[^a-zA-Z0-9\s\-_]', '')).Trim()
+            if ($alvo) {
+                $encontrado = Get-PnPFolderItem -FolderSiteRelativeUrl $caminhoAtual |
+                              Where-Object {
+                                  $nome = (([string]$_.Name -replace '[^a-zA-Z0-9\s\-_]', '')).Trim()
+                                  $nome -and [string]::Equals($nome, $alvo, [System.StringComparison]::OrdinalIgnoreCase)
+                              } |
+                              Select-Object -First 1
+            }
             if ($encontrado) {
                 $caminhoAtual = "$caminhoAtual/$($encontrado.Name)"
             } else {

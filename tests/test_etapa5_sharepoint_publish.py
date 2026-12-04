@@ -4,6 +4,7 @@ So a biblioteca padrao. Nao importa flet.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -28,8 +29,11 @@ from services.catalog_publish import (
     _upload_tips_document,
     catalog_fingerprint,
     download_aspx_file_url,
+    fetch_remote_catalog_text,
+    fingerprint_cache_file,
     publish_app,
     publish_app_id_rejected,
+    read_catalog_text,
 )
 from services.diagnostic_log import log_path, record_failure
 from services.feedback import (
@@ -347,6 +351,212 @@ class CatalogFingerprintTests(unittest.TestCase):
         upload.assert_called_once()
 
 
+def _catalog_body(sha256: str | None = "ab" * 32, download_url: str = PASTED) -> str:
+    app = {
+        "id": "relatorio",
+        "nome": "Relatorio",
+        "tipo": "exe",
+        "versao": "1.0.0",
+        "download_url": download_url,
+    }
+    if sha256 is not None:
+        app["sha256"] = sha256
+    return json.dumps({"apps": [app]}, ensure_ascii=False) + "\n"
+
+
+class _QuietSession:
+    def start(self) -> str:
+        return ""
+
+    def close(self) -> None:
+        return None
+
+
+class PublishSaveTests(unittest.TestCase):
+    def _publish(self, form: PublishFormState, texts: list[str], tmp: str, **extra: object):
+        root = Path(tmp)
+        written: dict[str, str] = {}
+        pending = list(texts)
+
+        def fake_upload(path, **_kwargs):
+            written["text"] = Path(path).read_text(encoding="utf-8")
+            return SharePointResult(ok=True)
+
+        def fake_fetch(*_args, **_kwargs):
+            if not pending:
+                return texts[-1], ""
+            return pending.pop(0), ""
+
+        stack = ExitStack()
+        stack.enter_context(patch("config.REMOTE_CATALOG_URL", PASTED))
+        stack.enter_context(patch("config.CATALOG_CACHE_DIR", root))
+        stack.enter_context(patch("config.CATALOG_CACHE_FILE", root / "catalog.json"))
+        stack.enter_context(patch("config.CATALOG_IMAGES_DIR", root / "images"))
+        stack.enter_context(
+            patch("services.catalog_publish.PnPWebLoginSession", return_value=_QuietSession())
+        )
+        fetch = stack.enter_context(
+            patch("services.catalog_publish.fetch_remote_catalog_text", side_effect=fake_fetch)
+        )
+        upload = stack.enter_context(
+            patch("services.catalog_publish.upload_catalog_json", side_effect=fake_upload)
+        )
+        for target, value in extra.items():
+            stack.enter_context(patch(target, value))
+        with stack:
+            outcome = publish_app(
+                form,
+                expected_fingerprint=catalog_fingerprint(texts[0]),
+            )
+        return outcome, written, fetch, upload
+
+    def test_renaming_keeps_the_hash_of_the_same_file(self) -> None:
+        body = _catalog_body()
+        form = PublishFormState(
+            editing_id="relatorio",
+            nome="Relatorio novo",
+            versao="1.0.0",
+            tipo="exe",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            outcome, written, fetch, upload = self._publish(form, [body, body], tmp)
+        self.assertTrue(outcome.ok, outcome.message)
+        saved = json.loads(written["text"])["apps"][0]
+        self.assertEqual(saved["nome"], "Relatorio novo")
+        self.assertEqual(saved["download_url"], PASTED)
+        self.assertEqual(saved["sha256"], "ab" * 32)
+        self.assertEqual(fetch.call_count, 2)
+        upload.assert_called_once()
+
+    def test_new_url_without_a_file_drops_sha256(self) -> None:
+        body = _catalog_body()
+        new_url = download_aspx_file_url(
+            "https://empresa.sharepoint.com/sites/seu-site",
+            OTHER,
+        )
+        form = PublishFormState(
+            editing_id="relatorio",
+            nome="Relatorio",
+            versao="1.0.0",
+            tipo="exe",
+            current_download=new_url,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            outcome, written, _fetch, upload = self._publish(form, [body, body], tmp)
+        self.assertTrue(outcome.ok, outcome.message)
+        saved = json.loads(written["text"])["apps"][0]
+        self.assertEqual(saved["download_url"], new_url)
+        self.assertNotIn("sha256", saved)
+        upload.assert_called_once()
+
+    def test_uploaded_bytes_replace_the_previous_hash(self) -> None:
+        payload = b"novo-binario"
+        digest = hashlib.sha256(payload).hexdigest()
+        body = _catalog_body()
+
+        def fake_send(*_args, **_kwargs):
+            return SharePointResult(ok=True, unique_id=OTHER)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "app.exe"
+            local.write_bytes(payload)
+            form = PublishFormState(
+                editing_id="relatorio",
+                nome="Relatorio",
+                versao="1.1.0",
+                tipo="exe",
+                upload_url=PASTA,
+                app_path=str(local),
+            )
+            outcome, written, _fetch, upload = self._publish(
+                form,
+                [body, body],
+                tmp,
+                **{"services.catalog_publish.enviar_para_sharepoint": fake_send},
+            )
+        self.assertTrue(outcome.ok, outcome.message)
+        saved = json.loads(written["text"])["apps"][0]
+        self.assertIn(OTHER, saved["download_url"])
+        self.assertEqual(saved["sha256"], digest)
+        self.assertNotEqual(digest, "ab" * 32)
+        upload.assert_called_once()
+
+    def test_empty_hash_stays_empty_when_a_file_is_sent(self) -> None:
+        body = _catalog_body(sha256=None)
+
+        def fake_send(*_args, **_kwargs):
+            return SharePointResult(ok=True, unique_id=OTHER)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "app.exe"
+            local.write_bytes(b"sem-hash")
+            form = PublishFormState(
+                editing_id="relatorio",
+                nome="Relatorio",
+                versao="1.1.0",
+                tipo="exe",
+                upload_url=PASTA,
+                app_path=str(local),
+            )
+            outcome, written, _fetch, _upload = self._publish(
+                form,
+                [body, body],
+                tmp,
+                **{"services.catalog_publish.enviar_para_sharepoint": fake_send},
+            )
+        self.assertTrue(outcome.ok, outcome.message)
+        saved = json.loads(written["text"])["apps"][0]
+        self.assertNotIn("sha256", saved)
+
+    def test_fingerprint_is_checked_again_immediately_before_the_write(self) -> None:
+        first = _catalog_body()
+        second = json.dumps({"apps": [{"id": "publicado-no-meio"}]}, ensure_ascii=False) + "\n"
+        form = PublishFormState(
+            editing_id="relatorio",
+            nome="Relatorio novo",
+            versao="1.0.0",
+            tipo="exe",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            outcome, written, fetch, upload = self._publish(form, [first, second], tmp)
+        self.assertFalse(outcome.ok)
+        self.assertTrue(outcome.conflict)
+        self.assertIn("mudou", outcome.message)
+        self.assertEqual(fetch.call_count, 2)
+        upload.assert_not_called()
+        self.assertNotIn("text", written)
+
+    def test_cache_and_remote_reads_drop_the_bom(self) -> None:
+        body = '{"apps": [{"id": "a"}]}\n'
+        raw = b"\xef\xbb\xbf" + body.encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "catalog.json"
+            cache.write_bytes(raw)
+            self.assertEqual(read_catalog_text(cache), body)
+            json.loads(read_catalog_text(cache))
+            with patch("config.CATALOG_CACHE_FILE", cache):
+                cached = fingerprint_cache_file()
+
+            def fake_baixar(**kwargs):
+                path = Path(kwargs["pasta_destino"]) / kwargs["nome_arquivo"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+                return SharePointResult(ok=True, path=path)
+
+            with (
+                patch("config.REMOTE_CATALOG_URL", PASTED),
+                patch("config.CATALOG_CACHE_DIR", root / "down"),
+                patch("services.catalog_publish.baixar_do_sharepoint", side_effect=fake_baixar),
+            ):
+                text, err = fetch_remote_catalog_text()
+        self.assertEqual(err, "")
+        self.assertEqual(text, body)
+        self.assertFalse(text.startswith("\ufeff"))
+        self.assertEqual(catalog_fingerprint(text), cached)
+        self.assertEqual(cached, catalog_fingerprint(body))
+
+
 class FeedbackConcurrencyTests(unittest.TestCase):
     def test_one_retry_keeps_the_item_written_in_between(self) -> None:
         primeiro = json.dumps(
@@ -605,6 +815,7 @@ class FolderMatchTests(unittest.TestCase):
             "template_sp_download.ps1",
             "template_sp_upload.ps1",
             "template_sp_session.ps1",
+            "template_sp_download_batch.ps1",
         ):
             text = _script(name)
             self.assertIn("OrdinalIgnoreCase", text)
