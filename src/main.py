@@ -159,10 +159,14 @@ from ui.progress_util import bar_value, label as progress_label
 from ui.publish_view import GERAL_KEY, NEW_APP_KEY
 
 EXCEL_FORCE_STOP_TITLE = "Encerrar Excel?"
-EXCEL_FORCE_STOP_BODY = (
-    "Encerrar o Excel fecha todas as janelas do Excel, "
-    "inclusive planilhas que a Suite nao abriu. Sim encerra. Nao cancela."
-)
+
+
+def excel_force_stop_body() -> str:
+    """Aviso da planilha. O nome e settings.json > app.name; o resto nao leva acento."""
+    return (
+        "Encerrar o Excel fecha todas as janelas do Excel, "
+        f"inclusive planilhas que a {config.APP_NAME} nao abriu. Sim encerra. Nao cancela."
+    )
 
 
 def _remap_setor_sel(sel: str, old_to_new: dict[int, int]) -> str:
@@ -1124,7 +1128,7 @@ class SuiteApp:
         if is_spreadsheet_target(app=app):
             self._confirm_dialog(
                 EXCEL_FORCE_STOP_TITLE,
-                EXCEL_FORCE_STOP_BODY,
+                excel_force_stop_body(),
                 lambda: self._begin_force_stop(app),
             )
             return

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import flet as ft
 
-from main import EXCEL_FORCE_STOP_BODY, EXCEL_FORCE_STOP_TITLE, SuiteApp
+from main import EXCEL_FORCE_STOP_TITLE, SuiteApp, excel_force_stop_body
 from models import AppInfo, AppType
 from services.download_manager import DownloadOutcome
 from services.process_guard import EXCEL_UPDATE_BLOCKED
@@ -177,7 +177,11 @@ class ForceStopWorkerTests(unittest.TestCase):
         app._launched_handles["macro"] = _running("macro", 12)
         app._launched_handles["tool"] = _running("tool", 13)
 
-        with patch("main.terminate_pids") as terminate, patch("main.time.sleep") as slept:
+        with (
+            patch("main.terminate_pids") as terminate,
+            patch("main.time.sleep") as slept,
+            patch("main.config.APP_NAME", "SuiteAPPs"),
+        ):
             SuiteApp._request_force_stop(app, sheet)
             SuiteApp._request_force_stop(app, sheet)
             self.assertEqual(len(dialogs), 1)
@@ -189,12 +193,19 @@ class ForceStopWorkerTests(unittest.TestCase):
             title = dialogs[0].title.value
             body = dialogs[0].content.value
             labels = [action.content for action in dialogs[0].actions]
+            expected = (
+                "Encerrar o Excel fecha todas as janelas do Excel, "
+                "inclusive planilhas que a SuiteAPPs nao abriu. Sim encerra. Nao cancela."
+            )
             self.assertEqual(title, EXCEL_FORCE_STOP_TITLE)
-            self.assertEqual(body, EXCEL_FORCE_STOP_BODY)
+            self.assertEqual(body, expected)
+            self.assertEqual(body, excel_force_stop_body())
             self.assertIn("todas as janelas do Excel", body)
-            self.assertIn("planilhas que a Suite nao abriu", body)
+            self.assertIn("planilhas que a SuiteAPPs nao abriu", body)
+            self.assertNotIn("que a Suite nao abriu", body)
             self.assertEqual(labels, ["Nao", "Sim"])
-            joined = f"{title}\n{body}\n" + "\n".join(labels)
+            fixed = body.replace("SuiteAPPs", "")
+            joined = f"{title}\n{fixed}\n" + "\n".join(labels)
             self.assertNotRegex(joined, r"[áàãâéêíóôõúçÁÀÃÂÉÊÍÓÔÕÚÇ]")
 
             dialogs[0].actions[0].on_click(None)
