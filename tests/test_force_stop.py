@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import flet as ft
 
-from main import SuiteApp
+from main import EXCEL_FORCE_STOP_BODY, EXCEL_FORCE_STOP_TITLE, SuiteApp
 from models import AppInfo, AppType
 from services.download_manager import DownloadOutcome
 from services.process_guard import EXCEL_UPDATE_BLOCKED
@@ -162,6 +162,69 @@ class ForceStopWorkerTests(unittest.TestCase):
         SuiteApp._request_force_stop(app, info)
         self.assertEqual(page.threads, [])
         self.assertIsNone(app._force_stop_id)
+
+    def test_excel_asks_before_stopping_and_other_apps_do_not(self) -> None:
+        app, page = _suite()
+        dialogs: list = []
+        app._confirm_open = False
+        app.structure = SimpleNamespace(busy=False)
+        app.publish_form = SimpleNamespace(busy=False)
+        page.show_dialog = lambda dlg: dialogs.append(dlg)
+        sheet = AppInfo(id="plan", nome="Planilha", tipo=AppType.XLSX)
+        macro = AppInfo(id="macro", nome="Macro", tipo=AppType.XLSM)
+        tool = AppInfo(id="tool", nome="Ferramenta", tipo=AppType.EXE)
+        app._launched_handles["plan"] = _running("plan", 11)
+        app._launched_handles["macro"] = _running("macro", 12)
+        app._launched_handles["tool"] = _running("tool", 13)
+
+        with patch("main.terminate_pids") as terminate, patch("main.time.sleep") as slept:
+            SuiteApp._request_force_stop(app, sheet)
+            SuiteApp._request_force_stop(app, sheet)
+            self.assertEqual(len(dialogs), 1)
+            self.assertEqual(page.threads, [])
+            self.assertFalse(terminate.called)
+            self.assertFalse(slept.called)
+            self.assertIsNone(app._force_stop_id)
+
+            title = dialogs[0].title.value
+            body = dialogs[0].content.value
+            labels = [action.content for action in dialogs[0].actions]
+            self.assertEqual(title, EXCEL_FORCE_STOP_TITLE)
+            self.assertEqual(body, EXCEL_FORCE_STOP_BODY)
+            self.assertIn("todas as janelas do Excel", body)
+            self.assertIn("planilhas que a Suite nao abriu", body)
+            self.assertEqual(labels, ["Nao", "Sim"])
+            joined = f"{title}\n{body}\n" + "\n".join(labels)
+            self.assertNotRegex(joined, r"[áàãâéêíóôõúçÁÀÃÂÉÊÍÓÔÕÚÇ]")
+
+            dialogs[0].actions[0].on_click(None)
+            self.assertEqual(page.threads, [])
+            self.assertFalse(terminate.called)
+            self.assertFalse(app._confirm_open)
+            self.assertIsNone(app._force_stop_id)
+
+            SuiteApp._request_force_stop(app, macro)
+            self.assertEqual(len(dialogs), 2)
+            self.assertEqual(page.threads, [])
+            dialogs[1].actions[1].on_click(None)
+            self.assertEqual(len(page.threads), 1)
+            self.assertEqual(app._force_stop_id, "macro")
+            self.assertFalse(terminate.called)
+            page.threads[0]()
+
+        self.assertEqual(terminate.call_args.args[0], [12])
+        self.assertNotIn(11, terminate.call_args.args[0])
+
+        shown_for_tool: list = []
+        page.show_dialog = lambda dlg: shown_for_tool.append(dlg)
+        page.threads.clear()
+        with patch("main.terminate_pids") as terminate, patch("main.time.sleep") as slept:
+            SuiteApp._request_force_stop(app, tool)
+        self.assertEqual(shown_for_tool, [])
+        self.assertFalse(terminate.called)
+        self.assertFalse(slept.called)
+        self.assertEqual(len(page.threads), 1)
+        self.assertEqual(app._force_stop_id, "tool")
 
 
 class SpreadsheetUpdateStillBlocksTests(unittest.TestCase):

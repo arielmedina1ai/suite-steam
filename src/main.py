@@ -158,6 +158,47 @@ from ui.links_view import build_links_view
 from ui.progress_util import bar_value, label as progress_label
 from ui.publish_view import GERAL_KEY, NEW_APP_KEY
 
+EXCEL_FORCE_STOP_TITLE = "Encerrar Excel?"
+EXCEL_FORCE_STOP_BODY = (
+    "Encerrar o Excel fecha todas as janelas do Excel, "
+    "inclusive planilhas que a Suite nao abriu. Sim encerra. Nao cancela."
+)
+
+
+def _remap_setor_sel(sel: str, old_to_new: dict[int, int]) -> str:
+    """Acompanha o setor (e seus sub-setores) depois de uma troca de indice."""
+    if sel.startswith("s:"):
+        try:
+            si = int(sel.split(":")[1])
+        except ValueError:
+            return sel
+        return f"s:{old_to_new.get(si, si)}"
+    if sel.startswith("sub:"):
+        parts = sel.split(":")
+        if len(parts) != 3:
+            return sel
+        try:
+            si, subi = int(parts[1]), int(parts[2])
+        except ValueError:
+            return sel
+        return f"sub:{old_to_new.get(si, si)}:{subi}"
+    return sel
+
+
+def _remap_sub_sel(sel: str, setor_index: int, old_to_new: dict[int, int]) -> str:
+    if not sel.startswith("sub:"):
+        return sel
+    parts = sel.split(":")
+    if len(parts) != 3:
+        return sel
+    try:
+        si, subi = int(parts[1]), int(parts[2])
+    except ValueError:
+        return sel
+    if si != setor_index:
+        return sel
+    return f"sub:{si}:{old_to_new.get(subi, subi)}"
+
 
 class SuiteApp:
     def __init__(self, page: ft.Page) -> None:
@@ -1063,13 +1104,34 @@ class SuiteApp:
             return None
         return running
 
-    def _request_force_stop(self, app: AppInfo) -> None:
-        """Acao explicita. Nao varre a cada segundo e nao entra no fluxo de atualizar."""
+    def _force_stop_ready(self, app: AppInfo) -> bool:
         if self.app_job_busy or self.update_busy or self.opening_app_id:
-            return
+            return False
         if getattr(self, "_force_stop_id", None):
-            return
+            return False
         if self._suite_started(app.id) is None:
+            return False
+        return True
+
+    def _request_force_stop(self, app: AppInfo) -> None:
+        """Acao explicita. Nao varre a cada segundo e nao entra no fluxo de atualizar.
+
+        Planilha pede confirmacao: encerrar o Excel fecha todas as janelas.
+        Os outros apps seguem direto. Atualizar planilha nao passa por aqui.
+        """
+        if not self._force_stop_ready(app):
+            return
+        if is_spreadsheet_target(app=app):
+            self._confirm_dialog(
+                EXCEL_FORCE_STOP_TITLE,
+                EXCEL_FORCE_STOP_BODY,
+                lambda: self._begin_force_stop(app),
+            )
+            return
+        self._begin_force_stop(app)
+
+    def _begin_force_stop(self, app: AppInfo) -> None:
+        if not self._force_stop_ready(app):
             return
         self._force_stop_id = app.id
         self._clear_force_stop_error(app.id)
@@ -3139,6 +3201,9 @@ class SuiteApp:
         if not self.can_publish or self.structure.busy or self.publish_form.busy:
             return
         scope = scope or ""
+        if scope == "setor" or scope.startswith("sub:"):
+            self._structure_move_tree(scope, app_id, delta)
+            return
         allowed = {app.id for app in self.catalog.apps}
         if scope == "geral":
             current = list(self.structure.app_order) or [app.id for app in self.catalog.apps]
@@ -3159,6 +3224,39 @@ class SuiteApp:
         if updated is None:
             return
         gerencia.apps = updated
+        self.structure.dirty = True
+        self._render()
+
+    def _structure_move_tree(self, scope: str, item_id: str, delta: int) -> None:
+        """Sobe ou desce um setor, ou um sub-setor dentro do setor."""
+        if scope == "setor":
+            try:
+                index = int(item_id)
+            except ValueError:
+                return
+            setores = list(self.structure.setores)
+            updated = move_among([str(i) for i in range(len(setores))], str(index), delta)
+            if updated is None:
+                return
+            self.structure.setores = [setores[int(old)] for old in updated]
+            old_to_new = {int(old): new for new, old in enumerate(updated)}
+            self.structure.sel = _remap_setor_sel(self.structure.sel or "", old_to_new)
+            self.structure.dirty = True
+            self._render()
+            return
+        try:
+            si = int(scope.split(":", 1)[1])
+            sub_index = int(item_id)
+            setor = self.structure.setores[si]
+        except (IndexError, ValueError):
+            return
+        subs = list(setor.sub_setores)
+        updated = move_among([str(i) for i in range(len(subs))], str(sub_index), delta)
+        if updated is None:
+            return
+        setor.sub_setores = [subs[int(old)] for old in updated]
+        old_to_new = {int(old): new for new, old in enumerate(updated)}
+        self.structure.sel = _remap_sub_sel(self.structure.sel or "", si, old_to_new)
         self.structure.dirty = True
         self._render()
 

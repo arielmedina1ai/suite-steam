@@ -96,6 +96,7 @@ def _tree_row(
     *,
     indent: int = 0,
     actions: list[ft.Control] | None = None,
+    changed: bool = False,
 ) -> ft.Control:
     row_controls: list[ft.Control] = [
         ft.Container(width=240, content=node),
@@ -105,12 +106,42 @@ def _tree_row(
     row_controls.append(ft.Container(expand=True, content=_apps_side(catalog, app_ids)))
     return ft.Container(
         margin=ft.Margin.only(left=indent),
+        bgcolor="#2A3820" if changed else None,
+        border_radius=8,
+        padding=4 if changed else 0,
+        border=ft.Border(left=ft.BorderSide(3, config.COLOR_ACCENT)) if changed else None,
         content=ft.Row(
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=row_controls,
         ),
     )
+
+
+def _id_index(items, item_id: str) -> int | None:
+    key = (item_id or "").strip()
+    if not key:
+        return None
+    for index, item in enumerate(items):
+        if item.id == key:
+            return index
+    return None
+
+
+def _setor_order_changed(catalog: CatalogData, index: int, setor) -> bool:
+    key = (getattr(setor, "orig_id", "") or getattr(setor, "id", "") or "").strip()
+    orig = _id_index(catalog.setores, key)
+    return orig is not None and orig != index
+
+
+def _sub_order_changed(catalog: CatalogData, setor, index: int, sub) -> bool:
+    parent_key = (getattr(setor, "orig_id", "") or getattr(setor, "id", "") or "").strip()
+    key = (getattr(sub, "orig_id", "") or getattr(sub, "id", "") or "").strip()
+    parent = catalog.setor_by_id(parent_key) if parent_key else None
+    if parent is None:
+        return False
+    orig = _id_index(parent.sub_setores, key)
+    return orig is not None and orig != index
 
 
 def _setor_apps(catalog: CatalogData, setor_id: str, sub_id: str = "") -> list[str]:
@@ -251,6 +282,12 @@ def bind_structure_form(
         [
             _section_divider(),
             ft.Text("Setores", size=14, weight=ft.FontWeight.BOLD, color=config.COLOR_TEXT),
+            ft.Text(
+                "Subir e Descer mudam a ordem dos setores e dos sub-setores. "
+                "Salvar estrutura grava e publica essa ordem.",
+                size=12,
+                color="#8AA797",
+            ),
             ft.Row(
                 spacing=8,
                 controls=[
@@ -259,6 +296,7 @@ def bind_structure_form(
             ),
         ]
     )
+    last_setor = len(form.setores) - 1
     for si, s in enumerate(form.setores):
         skey = f"s:{si}"
         tree.append(
@@ -271,12 +309,22 @@ def bind_structure_form(
                 ),
                 catalog,
                 _setor_apps(catalog, s.orig_id or s.id),
+                changed=_setor_order_changed(catalog, si, s),
                 actions=[
+                    *_move_buttons(
+                        "setor",
+                        str(si),
+                        can_up=si > 0,
+                        can_down=si < last_setor,
+                        busy=form.busy,
+                        on_move=on_move_app,
+                    ),
                     _icon_btn(ft.Icons.ADD, "Novo sub-setor", lambda i=si: on_new_subsetor(i)),
                     _icon_btn(_DEL_ICON, "Excluir setor", lambda k=skey: on_delete(k)),
                 ],
             )
         )
+        last_sub = len(s.sub_setores) - 1
         for subi, sub in enumerate(s.sub_setores):
             subkey = f"sub:{si}:{subi}"
             tree.append(
@@ -290,7 +338,16 @@ def bind_structure_form(
                     catalog,
                     _setor_apps(catalog, s.orig_id or s.id, sub.orig_id or sub.id),
                     indent=20,
+                    changed=_sub_order_changed(catalog, s, subi, sub),
                     actions=[
+                        *_move_buttons(
+                            f"sub:{si}",
+                            str(subi),
+                            can_up=subi > 0,
+                            can_down=subi < last_sub,
+                            busy=form.busy,
+                            on_move=on_move_app,
+                        ),
                         _icon_btn(_DEL_ICON, "Excluir sub-setor", lambda k=subkey: on_delete(k)),
                     ],
                 )

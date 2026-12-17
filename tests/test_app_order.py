@@ -21,6 +21,8 @@ from models import (
     parse_catalog_dict,
 )
 from services.catalog_publish import (
+    DraftSetor,
+    PublishFormState,
     PublishOutcome,
     catalog_fingerprint,
     move_among,
@@ -28,8 +30,39 @@ from services.catalog_publish import (
     save_catalog_structure,
     structure_from_catalog,
 )
+from ui.components import build_sidebar
 from ui.home_view import build_home, build_setor_view
+from ui.publish_view import GERAL_KEY, bind_publish_form
 from ui.structure_view import bind_structure_form
+
+
+def _setor_payload() -> dict:
+    return {
+        "gerencia_geral": "Geral",
+        "gerencias": [],
+        "setores": [
+            {
+                "id": "s1",
+                "nome": "Um",
+                "descricao": "primeiro",
+                "sub_setores": [
+                    {"id": "u1", "nome": "Um-A", "descricao": "a"},
+                    {"id": "u2", "nome": "Um-B", "descricao": "b"},
+                ],
+            },
+            {
+                "id": "s2",
+                "nome": "Dois",
+                "descricao": "segundo",
+                "sub_setores": [{"id": "d1", "nome": "Dois-A", "descricao": ""}],
+            },
+        ],
+        "apps": [
+            {"id": "a", "nome": "Alpha", "setor": "s1", "sub_setor": "u1"},
+            {"id": "b", "nome": "Beta", "setor": "s1", "sub_setor": "u2"},
+            {"id": "c", "nome": "Certo", "setor": "s2", "sub_setor": "d1"},
+        ],
+    }
 
 
 def _catalog_payload() -> dict:
@@ -335,3 +368,203 @@ class StructureScreenTests(unittest.TestCase):
             [node.label for node in _walk(edit) if isinstance(node, ft.Checkbox)],
             ["Alpha", "Certo", "Beta", "Delta"],
         )
+
+
+def _marked(root, title: str) -> bool:
+    for node in _walk(root):
+        if getattr(node, "border", None) is None:
+            continue
+        if title in [getattr(child, "value", None) for child in _walk(node)]:
+            return True
+    return False
+
+
+def _dropdown_texts(root, first_key: str, keys: set[str]) -> list[str] | None:
+    for node in _walk(root):
+        options = list(getattr(node, "options", None) or [])
+        got = [getattr(option, "key", None) for option in options]
+        if got and got[0] == first_key and keys <= set(got):
+            return [getattr(option, "text", None) for option in options]
+    return None
+
+
+def _assert_setor_lists(test: unittest.TestCase, catalog) -> None:
+    test.assertEqual([setor.id for setor in catalog.setores], ["s2", "s1"])
+    test.assertEqual([sub.id for sub in catalog.setor_by_id("s1").sub_setores], ["u2", "u1"])
+    sidebar = build_sidebar(
+        catalog,
+        home_selected=True,
+        favorites_selected=False,
+        selected_setor_id=None,
+        selected_gerencia_id="",
+        show_favorites=False,
+        suite_update=None,
+        update_available=False,
+        update_busy=False,
+        update_message="",
+        update_progress=None,
+        update_done=False,
+        update_failed=False,
+        on_home=lambda: None,
+        on_favorites=lambda: None,
+        on_select_setor=lambda _setor: None,
+        on_select_gerencia=lambda _gerencia: None,
+        on_download_update=lambda: None,
+        on_check_updates=lambda: None,
+        check_updates_busy=False,
+        start_with_windows=False,
+        on_toggle_startup=lambda _value: None,
+        show_startup_toggle=False,
+    )
+    names = [
+        node.value
+        for node in _walk(sidebar)
+        if getattr(node, "value", None) in {"Um", "Dois"}
+    ]
+    test.assertEqual(names, ["Dois", "Um"])
+    view = build_setor_view(
+        catalog.setor_by_id("s1"),
+        apps_do_setor(catalog.apps, "s1"),
+        lambda _app_id: None,
+        favorite_ids=set(),
+        on_toggle_favorite=lambda _app_id: None,
+    )
+    titles = [node.value for node in _walk(view) if getattr(node, "size", None) == 18]
+    test.assertEqual(titles, ["Um-B", "Um-A"])
+    test.assertEqual(_card_names(view), ["Beta", "Alpha"])
+    groups = group_apps_by_sub_setor(apps_do_setor(catalog.apps, "s1"), catalog.setor_by_id("s1"))
+    test.assertEqual([group[0].id for group in groups], ["u2", "u1"])
+
+    form = PublishFormState(setor_id="s1")
+    select = ft.Container()
+    edit = ft.Container()
+    bind_publish_form(
+        catalog,
+        form,
+        on_select_app=lambda _app_id: None,
+        on_save=lambda: None,
+        on_cancel=lambda: None,
+        on_pick=lambda _kind: None,
+        on_field=lambda _key, _value: None,
+        on_reopen=lambda: None,
+        select_holder=select,
+        edit_holder=edit,
+    )
+    test.assertEqual(_dropdown_texts(edit, GERAL_KEY, {"s1", "s2"}), ["(nenhum)", "Dois", "Um"])
+    test.assertEqual(_dropdown_texts(edit, GERAL_KEY, {"u1", "u2"}), ["(nenhum)", "Um-B", "Um-A"])
+
+
+class SetorOrderTests(unittest.TestCase):
+    def test_save_publishes_setor_and_subsetor_order_on_the_structure_path(self) -> None:
+        payload = _setor_payload()
+        text = json.dumps(payload)
+        form = structure_from_catalog(parse_catalog_dict(payload), catalog_fingerprint(text))
+        form.setores = [form.setores[1], form.setores[0]]
+        um = form.setores[1]
+        um.sub_setores = [um.sub_setores[1], um.sub_setores[0]]
+
+        outcome, uploaded = _publish(form, text)
+
+        self.assertTrue(outcome.ok)
+        setores = uploaded["data"]["setores"]
+        self.assertEqual([item["id"] for item in setores], ["s2", "s1"])
+        self.assertEqual(setores[0]["descricao"], "segundo")
+        self.assertEqual([item["id"] for item in setores[1]["sub_setores"]], ["u2", "u1"])
+        self.assertEqual(setores[1]["sub_setores"][0]["descricao"], "b")
+        apps = {item["id"]: item for item in uploaded["data"]["apps"]}
+        self.assertEqual(apps["a"]["setor"], "s1")
+        self.assertEqual(apps["a"]["sub_setor"], "u1")
+        self.assertEqual(apps["c"]["setor"], "s2")
+        self.assertIsNotNone(outcome.catalog)
+        _assert_setor_lists(self, outcome.catalog)
+
+    def test_setores_and_subsetores_reorder_with_subir_descer(self) -> None:
+        payload = _setor_payload()
+        catalog = parse_catalog_dict(payload)
+        app = SuiteApp.__new__(SuiteApp)
+        app.can_publish = True
+        app.catalog = catalog
+        app.structure = structure_from_catalog(catalog)
+        app.publish_form = SimpleNamespace(busy=False)
+        app.renders = 0
+        app._render = lambda: setattr(app, "renders", app.renders + 1)
+        select = ft.Container()
+        edit = ft.Container()
+
+        def bind() -> None:
+            bind_structure_form(
+                app.catalog,
+                app.structure,
+                on_select=lambda _sel: None,
+                on_field=lambda _key, _value: None,
+                on_toggle_app=lambda _app_id, _checked: None,
+                on_new=lambda _kind: None,
+                on_new_subsetor=lambda _index: None,
+                on_delete=lambda _sel: None,
+                on_save=lambda: None,
+                on_reopen=lambda: None,
+                select_holder=select,
+                edit_holder=edit,
+                on_move_app=lambda scope, item_id, delta: SuiteApp._structure_move_app(
+                    app, scope, item_id, delta
+                ),
+            )
+
+        app.structure.sel = "s:0"
+        bind()
+        texts = [getattr(node, "value", None) or "" for node in _walk(select)]
+        self.assertTrue(
+            any("Salvar estrutura grava e publica essa ordem." in text for text in texts)
+        )
+        self.assertEqual(_move_ids(select, "setor"), ["0", "1"])
+        self.assertEqual(_move_ids(select, "sub:0"), ["0", "1"])
+        self.assertEqual(_move_ids(select, "sub:1"), ["0"])
+        buttons = _buttons(select)
+        self.assertEqual(buttons[0], ("Subir", "subir:setor:0", True))
+        self.assertEqual(buttons[1], ("Descer", "descer:setor:0", False))
+        self.assertEqual(buttons[2], ("Subir", "subir:sub:0:0", True))
+        self.assertEqual(buttons[3], ("Descer", "descer:sub:0:0", False))
+        self.assertIn(("Descer", "descer:setor:1", True), buttons)
+        self.assertIn(("Descer", "descer:sub:1:0", True), buttons)
+        self.assertFalse(_marked(select, "Um"))
+
+        next(node for node in _walk(select) if getattr(node, "data", None) == "subir:setor:0").on_click(None)
+        self.assertEqual([setor.id for setor in app.structure.setores], ["s1", "s2"])
+        self.assertEqual(app.structure.sel, "s:0")
+
+        next(node for node in _walk(select) if getattr(node, "data", None) == "descer:setor:0").on_click(None)
+        self.assertEqual([setor.id for setor in app.structure.setores], ["s2", "s1"])
+        self.assertEqual(app.structure.sel, "s:1")
+        self.assertTrue(app.structure.dirty)
+        self.assertEqual([sub.id for sub in app.structure.setores[0].sub_setores], ["d1"])
+
+        bind()
+        self.assertEqual(_move_ids(select, "setor"), ["0", "1"])
+        self.assertTrue(_marked(select, "Um"))
+        self.assertTrue(_marked(select, "Dois"))
+        self.assertFalse(_marked(select, "Um-A"))
+
+        app.structure.sel = "sub:1:0"
+        next(node for node in _walk(select) if getattr(node, "data", None) == "descer:sub:1:0").on_click(None)
+        self.assertEqual([sub.id for sub in app.structure.setores[1].sub_setores], ["u2", "u1"])
+        self.assertEqual([sub.id for sub in app.structure.setores[0].sub_setores], ["d1"])
+        self.assertEqual(app.structure.sel, "sub:1:1")
+
+        bind()
+        self.assertTrue(_marked(select, "Um-A"))
+        self.assertTrue(_marked(select, "Um-B"))
+        subir_first_sub = next(
+            node for node in _walk(select) if getattr(node, "data", None) == "subir:sub:1:0"
+        )
+        self.assertTrue(subir_first_sub.disabled)
+        subir_first_sub.on_click(None)
+        self.assertEqual([sub.id for sub in app.structure.setores[1].sub_setores], ["u2", "u1"])
+
+        app.structure.setores.append(DraftSetor(nome="Novo setor"))
+        bind()
+        next(node for node in _walk(select) if getattr(node, "data", None) == "subir:setor:2").on_click(None)
+        self.assertEqual(
+            [setor.nome for setor in app.structure.setores],
+            ["Dois", "Novo setor", "Um"],
+        )
+        self.assertEqual(app.structure.sel, "sub:2:1")
