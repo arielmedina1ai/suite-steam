@@ -1762,6 +1762,11 @@ class SuiteApp:
             self.telemetria_form.url = value or ""
         elif key == "dest_folder":
             self.telemetria_form.dest_folder = value or ""
+        elif key == "excluir_publicadores":
+            self.telemetria_form.excluir_publicadores = (value or "") == "1"
+            if self.catalog_tab == "telemetria":
+                self._render()
+            return
         elif key in {
             "filtro_usuario",
             "filtro_app",

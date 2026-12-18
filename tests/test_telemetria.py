@@ -42,6 +42,7 @@ from services.telemetria import (
     resumir_telemetria,
     filtrar_telemetria,
     dados_visualizacao,
+    sem_usuarios_de_publicacao,
     load_consolidated_copy,
     read_consolidated_version,
     save_consolidated_copy,
@@ -69,6 +70,73 @@ def _walk(control):
     if isinstance(controls, (list, tuple)):
         for child in controls:
             yield from _walk(child)
+
+
+class _Evento:
+    def __init__(self, control) -> None:
+        self.control = control
+
+
+def _montar_analise(eventos, on_field=None, **estado):
+    row = ft.Row()
+    host = ft.Container()
+    layout = ft.Column()
+    holder = ft.Container()
+
+    def noop(*_args, **_kwargs):
+        return None
+
+    form = TelemetriaCatalogState(
+        url=UNIQUE,
+        dest_folder=PASTA,
+        events=eventos,
+        **estado,
+    )
+    bind_catalog_view(
+        CatalogData(),
+        PublishFormState(),
+        StructureFormState(),
+        "telemetria",
+        on_tab=noop,
+        on_select_app=noop,
+        on_save=noop,
+        on_cancel=noop,
+        on_pick=noop,
+        on_field=noop,
+        on_reopen=noop,
+        on_telemetria_field=on_field or noop,
+        on_structure_select=noop,
+        on_structure_field=noop,
+        on_structure_toggle_app=noop,
+        on_structure_new=noop,
+        on_structure_new_subsetor=noop,
+        on_structure_delete=noop,
+        on_structure_save=noop,
+        on_structure_reopen=noop,
+        tab_row=row,
+        session_host=host,
+        publish_layout=ft.Column(),
+        estrutura_layout=ft.Row(),
+        publish_select=ft.Container(),
+        publish_edit=ft.Container(),
+        structure_select=ft.Container(),
+        structure_edit=ft.Container(),
+        telemetria=form,
+        telemetria_layout=layout,
+        telemetria_body=holder,
+    )
+    return host, form
+
+
+def _caixas(control):
+    return [node for node in _walk(control) if type(node).__name__ == "Checkbox"]
+
+
+def _caixa(control, data: str):
+    for node in _caixas(control):
+        if getattr(node, "data", None) == data:
+            return node
+    raise AssertionError(data)
 
 
 def _texts(control) -> list[str]:
@@ -645,6 +713,300 @@ class AbaTests(unittest.TestCase):
         dias = dict(dados_visualizacao(com_buraco, "uso_no_tempo")["serie"])
         self.assertEqual(dias["2026-11-05"], 0)
         self.assertEqual(dias["2026-11-06"], 1)
+
+    def test_checkbox_remove_usuarios_de_publicacao(self) -> None:
+        eventos = [
+            {
+                "usuario": "publicador",
+                "quando": "2026-11-03 09:00:00",
+                "acao": "abriu_suite",
+                "app": "suite",
+                "versao": "1",
+            },
+            {
+                "usuario": "Publicador",
+                "quando": "2026-11-03 10:00:00",
+                "acao": "encerrou",
+                "app": "relatorio",
+                "versao": "1",
+                "duracao_s": 50,
+            },
+            {
+                "usuario": "analista",
+                "quando": "2026-11-04 09:00:00",
+                "acao": "encerrou",
+                "app": "relatorio",
+                "versao": "1",
+                "duracao_s": 12,
+            },
+            {
+                "usuario": "publico",
+                "quando": "2026-11-04 11:00:00",
+                "acao": "baixou",
+                "app": "monitor",
+                "versao": "1",
+            },
+        ]
+        fora = sem_usuarios_de_publicacao(
+            eventos,
+            [r"EMPRESA\publicador", "publicador@empresa.com"],
+        )
+        self.assertEqual([item["usuario"] for item in fora], ["analista", "publico"])
+        self.assertEqual(
+            [item["usuario"] for item in sem_usuarios_de_publicacao(eventos, [])],
+            ["publicador", "Publicador", "analista", "publico"],
+        )
+        self.assertEqual(len(eventos), 4)
+
+        with patch.object(config, "PUBLISH_USERS", [r"EMPRESA\publicador"]):
+            host, form = _montar_analise(eventos)
+            caixa = _caixa(host, "excluir_publicadores")
+            self.assertEqual(caixa.label, "Remover usuarios de publicacao")
+            self.assertFalse(caixa.value)
+            tela = "\n".join(_texts(host))
+            self.assertIn("Total: 4", tela)
+            self.assertIn("publicador", tela)
+            self.assertEqual([item["usuario"] for item in form.events], [item["usuario"] for item in eventos])
+
+            capturado: dict[str, str] = {}
+
+            def on_field(key, value):
+                capturado[key] = value
+
+            host, _form = _montar_analise(eventos, on_field=on_field)
+            caixa = _caixa(host, "excluir_publicadores")
+            caixa.value = True
+            caixa.on_change(_Evento(caixa))
+            self.assertEqual(capturado["excluir_publicadores"], "1")
+            caixa.value = False
+            caixa.on_change(_Evento(caixa))
+            self.assertEqual(capturado["excluir_publicadores"], "0")
+
+            host, form = _montar_analise(
+                eventos,
+                excluir_publicadores=True,
+                visualizacao="tempo_de_uso",
+            )
+            self.assertEqual(len(form.events), 4)
+            self.assertTrue(_caixa(host, "excluir_publicadores").value)
+            with self.assertRaises(AssertionError):
+                _caixa(host, "filtro_usuario:publicador")
+            tela = "\n".join(_texts(host))
+            self.assertIn("Total: 2", tela)
+            self.assertIn("analista", tela)
+            self.assertIn("publico", tela)
+            self.assertNotIn("publicador", tela.lower())
+            self.assertIn("Pico: 12 s em 04/11", tela)
+            self.assertNotIn("Pico: 50", tela)
+
+            host, form = _montar_analise(
+                eventos,
+                excluir_publicadores=True,
+                filtro_usuario="publicador\nanalista",
+            )
+            self.assertEqual(form.filtro_usuario, "analista")
+            self.assertTrue(_caixa(host, "filtro_usuario:analista").value)
+
+    def test_grafico_tempo_de_uso(self) -> None:
+        eventos = [
+            {
+                "usuario": "maria",
+                "quando": "2026-11-03 09:00:00",
+                "acao": "encerrou",
+                "app": "relatorio",
+                "versao": "1",
+                "duracao_s": 860,
+            },
+            {
+                "usuario": "maria",
+                "quando": "2026-11-03 12:00:00",
+                "acao": "encerrou",
+                "app": "relatorio",
+                "versao": "1",
+                "duracao_s": 40,
+            },
+            {
+                "usuario": "maria",
+                "quando": "2026-11-03 08:00:00",
+                "acao": "executou",
+                "app": "relatorio",
+                "versao": "1",
+            },
+            {
+                "usuario": "joao",
+                "quando": "2026-11-05 09:00:00",
+                "acao": "encerrou",
+                "app": "monitor",
+                "versao": "1",
+                "duracao_s": 15,
+            },
+            {
+                "usuario": "joao",
+                "quando": "2026-11-05 10:00:00",
+                "acao": "encerrou",
+                "app": "monitor",
+                "versao": "1",
+                "duracao_s": -5,
+            },
+        ]
+        dados = dados_visualizacao(eventos, "tempo_de_uso")
+        self.assertEqual(dados["titulo"], "Tempo de uso")
+        self.assertEqual(dados["tipo"], "linha")
+        self.assertEqual(dados["unidade"], " s")
+        self.assertIn("duracao_s", dados["nota"])
+        self.assertFalse(dados["vazio"])
+        self.assertEqual(
+            dict(dados["serie"]),
+            {"2026-11-03": 900, "2026-11-04": 0, "2026-11-05": 15},
+        )
+        uso = dados_visualizacao(eventos, "uso_no_tempo")
+        self.assertEqual(dict(uso["serie"])["2026-11-03"], 3)
+        self.assertEqual(uso["unidade"], "")
+        sem = dados_visualizacao(
+            [
+                {
+                    "usuario": "maria",
+                    "quando": "2026-11-03 08:00:00",
+                    "acao": "executou",
+                    "app": "relatorio",
+                    "versao": "1",
+                }
+            ],
+            "tempo_de_uso",
+        )
+        self.assertTrue(sem["vazio"])
+        self.assertIn("tempo de uso", sem["mensagem"])
+
+        host, _form = _montar_analise(eventos, visualizacao="tempo_de_uso")
+        tela = "\n".join(_texts(host))
+        self.assertIn("Tempo de uso", tela)
+        self.assertIn("Soma de duracao_s por dia, em segundos.", tela)
+        self.assertIn("Pico: 900 s em 03/11", tela)
+        self.assertNotIn("Serve para ver tendencia.", tela)
+
+    def test_filtros_aceitam_varios_valores_ao_mesmo_tempo(self) -> None:
+        eventos = [
+            {
+                "usuario": "maria",
+                "quando": "2026-11-03 09:00:00",
+                "acao": "executou",
+                "app": "relatorio",
+                "versao": "1",
+            },
+            {
+                "usuario": "joao",
+                "quando": "2026-11-04 09:00:00",
+                "acao": "encerrou",
+                "app": "monitor",
+                "versao": "1",
+                "duracao_s": 5,
+            },
+            {
+                "usuario": "ana",
+                "quando": "2026-11-05 09:00:00",
+                "acao": "baixou",
+                "app": "relatorio",
+                "versao": "1",
+            },
+            {
+                "usuario": "maria",
+                "quando": "2026-11-06 09:00:00",
+                "acao": "executou",
+                "app": "monitor",
+                "versao": "1",
+            },
+        ]
+        self.assertEqual(
+            [item["usuario"] for item in filtrar_telemetria(eventos, usuario=["maria", "joao"])],
+            ["maria", "joao", "maria"],
+        )
+        self.assertEqual(
+            [item["usuario"] for item in filtrar_telemetria(eventos, usuario="maria\njoao")],
+            ["maria", "joao", "maria"],
+        )
+        self.assertEqual(len(filtrar_telemetria(eventos, usuario="maria")), 2)
+        self.assertEqual(len(filtrar_telemetria(eventos, app=["relatorio", "monitor"])), 4)
+        self.assertEqual(len(filtrar_telemetria(eventos, acao=["executou", "encerrou"])), 3)
+        junto = filtrar_telemetria(
+            eventos,
+            usuario=["maria", "joao"],
+            app=["monitor"],
+            acao=["executou", "encerrou"],
+        )
+        self.assertEqual(
+            [(item["usuario"], item["acao"]) for item in junto],
+            [("joao", "encerrou"), ("maria", "executou")],
+        )
+        periodo = filtrar_telemetria(eventos, de="2026-11-03", ate="2026-11-05")
+        self.assertEqual(
+            [item["quando"][:10] for item in periodo],
+            ["2026-11-03", "2026-11-04", "2026-11-05"],
+        )
+        dias = filtrar_telemetria(eventos, de=["2026-11-03", "2026-11-06"])
+        self.assertEqual([item["quando"][:10] for item in dias], ["2026-11-03", "2026-11-06"])
+        uniao = filtrar_telemetria(
+            eventos,
+            de=["2026-11-03"],
+            ate=["2026-11-05", "2026-11-06"],
+        )
+        self.assertEqual(
+            [item["quando"][:10] for item in uniao],
+            ["2026-11-03", "2026-11-05", "2026-11-06"],
+        )
+
+        host, form = _montar_analise(
+            eventos,
+            filtro_usuario="maria\nninguem",
+            filtro_app="relatorio\nmonitor",
+            filtro_acao="executou\nencerrou",
+            filtro_de="2026-11-03\n2026-11-06",
+        )
+        self.assertEqual(form.filtro_usuario, "maria")
+        self.assertTrue(_caixa(host, "filtro_usuario:maria").value)
+        self.assertFalse(_caixa(host, "filtro_usuario:joao").value)
+        self.assertFalse(_caixa(host, "filtro_usuario:ana").value)
+        self.assertTrue(_caixa(host, "filtro_app:relatorio").value)
+        self.assertTrue(_caixa(host, "filtro_app:monitor").value)
+        self.assertTrue(_caixa(host, "filtro_acao:executou").value)
+        self.assertTrue(_caixa(host, "filtro_acao:encerrou").value)
+        self.assertFalse(_caixa(host, "filtro_acao:baixou").value)
+        self.assertTrue(_caixa(host, "filtro_de:2026-11-03").value)
+        self.assertFalse(_caixa(host, "filtro_de:2026-11-04").value)
+        self.assertTrue(_caixa(host, "filtro_de:2026-11-06").value)
+        self.assertFalse(any(type(node).__name__ == "Dropdown" for node in _walk(host)))
+        tela = "\n".join(_texts(host))
+        self.assertIn("Total: 2", tela)
+        self.assertIn("Varios valores valem juntos.", tela)
+        self.assertNotIn("ana", tela)
+        self.assertNotIn("joao", tela)
+
+        capturado: dict[str, str] = {}
+
+        def on_field(key, value):
+            capturado[key] = value
+
+        host, _form = _montar_analise(
+            eventos,
+            on_field=on_field,
+            filtro_usuario="maria\njoao",
+            filtro_app="monitor",
+        )
+        self.assertTrue(_caixa(host, "filtro_usuario:maria").value)
+        self.assertTrue(_caixa(host, "filtro_usuario:joao").value)
+        self.assertFalse(_caixa(host, "filtro_usuario:todos").value)
+        self.assertTrue(_caixa(host, "filtro_app:monitor").value)
+        self.assertFalse(_caixa(host, "filtro_app:relatorio").value)
+        ana = _caixa(host, "filtro_usuario:ana")
+        ana.value = True
+        ana.on_change(_Evento(ana))
+        self.assertEqual(capturado["filtro_usuario"], "maria\njoao\nana")
+        joao = _caixa(host, "filtro_usuario:joao")
+        joao.value = False
+        joao.on_change(_Evento(joao))
+        self.assertEqual(capturado["filtro_usuario"], "maria")
+        todos = _caixa(host, "filtro_usuario:todos")
+        todos.on_change(_Evento(todos))
+        self.assertEqual(capturado["filtro_usuario"], "")
 
     def test_leitura_falha_nao_apaga_o_consolidado(self) -> None:
         class Catalogo:

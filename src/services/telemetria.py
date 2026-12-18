@@ -11,6 +11,7 @@ import json
 import os
 import tempfile
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -554,43 +555,120 @@ def dia_do_quando(quando: str) -> str:
     return ""
 
 
+def valores_filtro(valor: str | Sequence[str] | None) -> list[str]:
+    """Valores marcados no filtro. Vazio, ou a opcao todos, significa sem recorte."""
+    if valor is None:
+        return []
+    if isinstance(valor, str):
+        partes = valor.split("\n")
+    else:
+        partes = []
+        for item in valor:
+            if item is None:
+                continue
+            partes.extend(str(item).split("\n"))
+    saida: list[str] = []
+    for parte in partes:
+        texto = parte.strip()
+        if not texto or texto == "todos":
+            continue
+        if texto not in saida:
+            saida.append(texto)
+    return saida
+
+
+def texto_filtro(valores: Sequence[str]) -> str:
+    """Junta os valores do filtro. Texto vazio significa todos."""
+    return "\n".join(valores_filtro(list(valores)))
+
+
+def _dias_filtro(valor: str | Sequence[str] | None) -> list[str]:
+    dias: list[str] = []
+    for item in valores_filtro(valor):
+        dia = dia_do_quando(item)
+        if dia and dia not in dias:
+            dias.append(dia)
+    return dias
+
+
+def _no_periodo(dia: str, des: list[str], ates: list[str]) -> bool:
+    """Um dia em De e um em Ate fecham o periodo. Varios dias contam so esses dias."""
+    if not des and not ates:
+        return True
+    if not dia:
+        return False
+    if len(des) <= 1 and len(ates) <= 1:
+        de_f = des[0] if des else ""
+        ate_f = ates[0] if ates else ""
+        if de_f and dia < de_f:
+            return False
+        if ate_f and dia > ate_f:
+            return False
+        return True
+    return dia in set(des) | set(ates)
+
+
 def filtrar_telemetria(
     events: list[dict[str, Any]],
     *,
-    usuario: str = "",
-    app: str = "",
-    acao: str = "",
-    de: str = "",
-    ate: str = "",
+    usuario: str | Sequence[str] = "",
+    app: str | Sequence[str] = "",
+    acao: str | Sequence[str] = "",
+    de: str | Sequence[str] = "",
+    ate: str | Sequence[str] = "",
 ) -> list[dict[str, Any]]:
-    """Aplica usuario, app, acao e o periodo de quando. Vazio significa todos."""
-    usuario_f = (usuario or "").strip()
-    app_f = (app or "").strip()
-    acao_f = (acao or "").strip()
-    de_f = dia_do_quando(de) or ((de or "").strip()[:10] if len((de or "").strip()) >= 10 else (de or "").strip())
-    ate_f = dia_do_quando(ate) or ((ate or "").strip()[:10] if len((ate or "").strip()) >= 10 else (ate or "").strip())
-    if de_f and not dia_do_quando(de_f):
-        de_f = ""
-    if ate_f and not dia_do_quando(ate_f):
-        ate_f = ""
+    """Aplica usuario, app, acao e o periodo de quando.
+
+    Cada variavel aceita um valor ou varios ao mesmo tempo. Vazio significa
+    todos. Dentro da variavel, basta um dos valores. Entre variaveis, todas
+    as escolhas valem juntas. Um dia em De e um em Ate continuam o periodo
+    inclusive. Mais de um dia em De ou em Ate conta somente esses dias.
+    """
+    usuarios = valores_filtro(usuario)
+    apps = valores_filtro(app)
+    acoes = valores_filtro(acao)
+    des = _dias_filtro(de)
+    ates = _dias_filtro(ate)
     saida: list[dict[str, Any]] = []
     for item in events:
-        if usuario_f and str(item.get("usuario") or "").strip() != usuario_f:
+        if usuarios and str(item.get("usuario") or "").strip() not in usuarios:
             continue
-        if app_f and str(item.get("app") or "").strip() != app_f:
+        if apps and str(item.get("app") or "").strip() not in apps:
             continue
-        if acao_f and str(item.get("acao") or "").strip() != acao_f:
+        if acoes and str(item.get("acao") or "").strip() not in acoes:
             continue
-        if de_f or ate_f:
+        if des or ates:
             dia = dia_do_quando(str(item.get("quando") or ""))
-            if not dia:
-                continue
-            if de_f and dia < de_f:
-                continue
-            if ate_f and dia > ate_f:
+            if not _no_periodo(dia, des, ates):
                 continue
         saida.append(item)
     return saida
+
+
+def usuario_de_publicacao(usuario: str, usuarios_publicacao: Sequence[str]) -> bool:
+    """O usuario do evento e alguem de publish.users. Compara so o nome."""
+    nome = telemetry_usuario(usuario).casefold()
+    if not nome:
+        return False
+    for item in usuarios_publicacao:
+        permitido = telemetry_usuario(str(item)).casefold()
+        if permitido and permitido == nome:
+            return True
+    return False
+
+
+def sem_usuarios_de_publicacao(
+    events: list[dict[str, Any]],
+    usuarios_publicacao: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Tira da analise quem esta em publish.users. Nao mexe na lista original."""
+    if not usuarios_publicacao:
+        return list(events)
+    return [
+        item
+        for item in events
+        if not usuario_de_publicacao(str(item.get("usuario") or ""), usuarios_publicacao)
+    ]
 
 
 def opcoes_filtro(events: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -618,6 +696,12 @@ VISUALIZACOES: tuple[dict[str, str], ...] = (
         "chave": "uso_no_tempo",
         "titulo": "Uso no tempo",
         "nota": "Eventos por dia. Serve para ver tendencia.",
+        "tipo": "linha",
+    },
+    {
+        "chave": "tempo_de_uso",
+        "titulo": "Tempo de uso",
+        "nota": "Soma de duracao_s por dia, em segundos. Serve para ver o tempo de uso.",
         "tipo": "linha",
     },
     {
@@ -656,6 +740,7 @@ _VISUAL_POR_CHAVE = {item["chave"]: item for item in VISUALIZACOES}
 
 _MENSAGEM_VAZIA = {
     "uso_no_tempo": "Nenhum evento com data neste filtro.",
+    "tempo_de_uso": "Nenhum tempo de uso neste filtro.",
     "por_aplicativo": "Nenhum aplicativo neste filtro.",
     "por_usuario": "Nenhum usuario neste filtro.",
     "acoes_por_aplicativo": "Nenhuma acao neste filtro.",
@@ -689,6 +774,32 @@ def _eixo_dias(events: list[dict[str, Any]]) -> list[str]:
         eixo.append(atual.isoformat())
         atual += timedelta(days=1)
     return eixo
+
+
+def _duracao_registrada(item: dict[str, Any]) -> int:
+    """Segundos de duracao_s. Ausente, invalido ou negativo vale zero."""
+    bruto = item.get("duracao_s")
+    if isinstance(bruto, bool) or bruto is None:
+        return 0
+    if isinstance(bruto, int):
+        return max(0, bruto)
+    if isinstance(bruto, float):
+        return max(0, int(bruto))
+    if isinstance(bruto, str) and bruto.strip().lstrip("-").isdigit():
+        return max(0, int(bruto.strip()))
+    return 0
+
+
+def duracao_por_dia(events: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    """Soma de duracao_s por dia. O eixo e o mesmo da contagem de eventos."""
+    eixo = _eixo_dias(events)
+    soma = {dia: 0 for dia in eixo}
+    for item in events:
+        dia = dia_do_quando(str(item.get("quando") or ""))
+        if not dia or dia not in soma:
+            continue
+        soma[dia] += _duracao_registrada(item)
+    return [(dia, soma[dia]) for dia in eixo]
 
 
 def contagem_por_dia(events: list[dict[str, Any]], *, somente: str = "") -> list[tuple[str, int]]:
@@ -748,6 +859,9 @@ def dados_visualizacao(events: list[dict[str, Any]], chave: str) -> dict[str, An
     if chave_ok == "uso_no_tempo":
         serie = contagem_por_dia(events)
         vazio = not serie
+    elif chave_ok == "tempo_de_uso":
+        serie = duracao_por_dia(events)
+        vazio = not serie or not any(qtd for _dia, qtd in serie)
     elif chave_ok == "por_aplicativo":
         serie = list(resumo["por_app"])
         vazio = not serie
@@ -781,6 +895,7 @@ def dados_visualizacao(events: list[dict[str, Any]], chave: str) -> dict[str, An
         "linhas": linhas,
         "vazio": vazio,
         "mensagem": _MENSAGEM_VAZIA[chave_ok] if vazio else "",
+        "unidade": " s" if chave_ok == "tempo_de_uso" else "",
     }
 
 
@@ -1445,6 +1560,7 @@ class TelemetriaCatalogState:
     filtro_de: str = ""
     filtro_ate: str = ""
     visualizacao: str = ""
+    excluir_publicadores: bool = False
 
 
 def save_telemetria_pointer(

@@ -18,6 +18,9 @@ from services.telemetria import (
     filtrar_telemetria,
     opcoes_filtro,
     resumir_telemetria,
+    sem_usuarios_de_publicacao,
+    texto_filtro,
+    valores_filtro,
 )
 from ui.progress_util import bar_value, label as progress_label
 from ui.publish_view import _remember_scroll, bind_form_section, notice_banner, option7_text
@@ -51,27 +54,62 @@ def _cartao(titulo: str, linhas: list[tuple[str, int]]) -> ft.Container:
     )
 
 
+def _caixa(rotulo: str, marcado: bool, ao_mudar: Callable, *, data: str) -> ft.Checkbox:
+    return ft.Checkbox(
+        label=rotulo,
+        value=marcado,
+        data=data,
+        label_style=ft.TextStyle(size=13, color=config.COLOR_TEXT),
+        fill_color=config.COLOR_ACCENT,
+        check_color=config.COLOR_BG,
+        on_change=ao_mudar,
+    )
+
+
+def _so_opcoes(atual: str, opcoes: list[str]) -> str:
+    return texto_filtro([valor for valor in valores_filtro(atual) if valor in opcoes])
+
+
 def _lista(chave: str, atual: str, itens: list[tuple[str, str]], on_field: Callable[[str, str], None]) -> ft.Column:
+    campo = _CAMPO[chave]
+    selecionados = valores_filtro(atual)
+    escolhidos = set(selecionados)
+    opcoes = [(valor, rotulo) for valor, rotulo in itens if valor and valor != "todos"]
+
+    def _gravar(novos: list[str]) -> None:
+        on_field(campo, texto_filtro(novos))
+
+    def _marcar_item(e: object, valor: str) -> None:
+        marcado = bool(getattr(getattr(e, "control", None), "value", False))
+        novos = [item for item in selecionados if item != valor]
+        if marcado:
+            novos.append(valor)
+        _gravar(novos)
+
+    checks = [
+        _caixa("Todos", not escolhidos, lambda _e: _gravar([]), data=f"{campo}:todos"),
+    ]
+    for valor, rotulo in opcoes:
+        checks.append(
+            _caixa(
+                rotulo,
+                valor in escolhidos,
+                lambda e, item=valor: _marcar_item(e, item),
+                data=f"{campo}:{valor}",
+            )
+        )
     return ft.Column(
         expand=True,
         spacing=4,
         controls=[
             ft.Text(chave, size=12, color="#8AA797"),
-            ft.Dropdown(
-                value=atual or "todos",
-                expand=True,
-                text_size=13,
-                color=config.COLOR_TEXT,
-                bgcolor=config.COLOR_BG,
-                filled=True,
-                fill_color=config.COLOR_SURFACE,
-                border_color="#2C4036",
-                focused_border_color=config.COLOR_ACCENT,
-                options=[ft.DropdownOption(key=valor, text=rotulo) for valor, rotulo in itens],
-                on_select=lambda e, campo=chave: on_field(
-                    _CAMPO[campo],
-                    "" if (e.control.value or "") == "todos" else (e.control.value or ""),
-                ),
+            ft.Container(
+                height=min(200, 40 * len(checks)),
+                border=ft.Border.all(1, "#2C4036"),
+                border_radius=8,
+                bgcolor=config.COLOR_SURFACE,
+                padding=8,
+                content=ft.Column(spacing=0, scroll=ft.ScrollMode.AUTO, controls=checks),
             ),
         ],
     )
@@ -254,11 +292,20 @@ def _formas_tempo(serie: list[tuple[str, int]], *, area: bool) -> list:
     return formas
 
 
-def _grafico_tempo(serie: list[tuple[str, int]], *, area: bool) -> list[ft.Control]:
+def _grafico_tempo(
+    serie: list[tuple[str, int]],
+    *,
+    area: bool,
+    unidade: str = "",
+) -> list[ft.Control]:
     pico_dia, pico = max(serie, key=lambda par: par[1])
     anos = {nome[:4] for nome, _qtd in serie if len(nome) >= 4}
     return [
-        ft.Text(f"Pico: {pico} em {_dia_curto(pico_dia, anos)}", size=12, color=config.COLOR_TEXT),
+        ft.Text(
+            f"Pico: {pico}{unidade} em {_dia_curto(pico_dia, anos)}",
+            size=12,
+            color=config.COLOR_TEXT,
+        ),
         ft.Row(
             scroll=ft.ScrollMode.AUTO,
             controls=[
@@ -516,7 +563,11 @@ def _grafico_ativo(dados: dict) -> ft.Container:
     if dados["vazio"]:
         corpo = [ft.Text(dados["mensagem"], size=14, color=config.COLOR_TEXT)]
     elif dados["tipo"] == "linha":
-        corpo = _grafico_tempo(dados["serie"], area=False)
+        corpo = _grafico_tempo(
+            dados["serie"],
+            area=False,
+            unidade=str(dados.get("unidade") or ""),
+        )
     elif dados["tipo"] == "barras":
         corpo = [_barras_verticais(dados["serie"])]
     elif dados["tipo"] == "barras_h":
@@ -534,8 +585,8 @@ def _painel_controles(
     form: TelemetriaCatalogState,
     on_field: Callable[[str, str], None],
 ) -> list[ft.Control]:
-    eventos = list(form.events or [])
-    if not eventos:
+    brutos = list(form.events or [])
+    if not brutos:
         return [
             ft.Text(
                 "Ainda nao ha consolidado.",
@@ -543,17 +594,15 @@ def _painel_controles(
                 color=config.COLOR_TEXT,
             )
         ]
+    eventos = brutos
+    if form.excluir_publicadores:
+        eventos = sem_usuarios_de_publicacao(eventos, config.PUBLISH_USERS)
     opcoes = opcoes_filtro(eventos)
-    if form.filtro_usuario not in opcoes["usuarios"]:
-        form.filtro_usuario = ""
-    if form.filtro_app not in opcoes["apps"]:
-        form.filtro_app = ""
-    if form.filtro_acao not in opcoes["acoes"]:
-        form.filtro_acao = ""
-    if form.filtro_de not in opcoes["dias"]:
-        form.filtro_de = ""
-    if form.filtro_ate not in opcoes["dias"]:
-        form.filtro_ate = ""
+    form.filtro_usuario = _so_opcoes(form.filtro_usuario, opcoes["usuarios"])
+    form.filtro_app = _so_opcoes(form.filtro_app, opcoes["apps"])
+    form.filtro_acao = _so_opcoes(form.filtro_acao, opcoes["acoes"])
+    form.filtro_de = _so_opcoes(form.filtro_de, opcoes["dias"])
+    form.filtro_ate = _so_opcoes(form.filtro_ate, opcoes["dias"])
     chaves = {item["chave"] for item in VISUALIZACOES}
     if form.visualizacao not in chaves:
         form.visualizacao = VISUALIZACAO_PADRAO
@@ -565,32 +614,49 @@ def _painel_controles(
         de=form.filtro_de,
         ate=form.filtro_ate,
     )
-    todos = [("todos", "Todos")]
     filtros = ft.Row(
         spacing=8,
         controls=[
-            _lista("Usuario", form.filtro_usuario, todos + [(nome, nome) for nome in opcoes["usuarios"]], on_field),
-            _lista("App", form.filtro_app, todos + [(nome, nome) for nome in opcoes["apps"]], on_field),
+            _lista("Usuario", form.filtro_usuario, [(nome, nome) for nome in opcoes["usuarios"]], on_field),
+            _lista("App", form.filtro_app, [(nome, nome) for nome in opcoes["apps"]], on_field),
             _lista(
                 "Acao",
                 form.filtro_acao,
-                todos + [(acao, ACAO_ROTULO.get(acao, acao)) for acao in opcoes["acoes"]],
+                [(acao, ACAO_ROTULO.get(acao, acao)) for acao in opcoes["acoes"]],
                 on_field,
             ),
-            _lista("De", form.filtro_de, todos + [(dia, dia) for dia in opcoes["dias"]], on_field),
-            _lista("Ate", form.filtro_ate, todos + [(dia, dia) for dia in opcoes["dias"]], on_field),
+            _lista("De", form.filtro_de, [(dia, dia) for dia in opcoes["dias"]], on_field),
+            _lista("Ate", form.filtro_ate, [(dia, dia) for dia in opcoes["dias"]], on_field),
         ],
+    )
+    caixa = _caixa(
+        "Remover usuarios de publicacao",
+        bool(form.excluir_publicadores),
+        lambda e: on_field(
+            "excluir_publicadores",
+            "1" if bool(getattr(getattr(e, "control", None), "value", False)) else "0",
+        ),
+        data="excluir_publicadores",
+    )
+    aviso = ft.Text(
+        "Varios valores valem juntos. Varios dias contam esses dias; um em De e um em Ate contam o periodo.",
+        size=12,
+        color="#8AA797",
     )
     if not filtrados:
         return [
+            caixa,
             filtros,
+            aviso,
             _seletor(form.visualizacao, on_field),
             ft.Text("Nenhum evento neste filtro.", size=14, color=config.COLOR_TEXT),
         ]
     resumo = resumir_telemetria(filtrados)
     dados = dados_visualizacao(filtrados, form.visualizacao)
     return [
+        caixa,
         filtros,
+        aviso,
         ft.Text(
             f"Total: {resumo['total']}",
             size=13,
