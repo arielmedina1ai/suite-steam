@@ -64,6 +64,7 @@ from services.catalog_publish import (
     folder_choice_destination,
     infer_pasta_destino,
     prepare_sharepoint_app_delete,
+    move_among,
     publish_app,
     save_catalog_structure,
     save_dicas,
@@ -156,6 +157,40 @@ from ui.home_view import (
 from ui.links_view import build_links_view
 from ui.progress_util import bar_value, label as progress_label
 from ui.publish_view import GERAL_KEY, NEW_APP_KEY
+
+def _remap_setor_sel(sel: str, old_to_new: dict[int, int]) -> str:
+    """Acompanha o setor (e seus sub-setores) depois de uma troca de indice."""
+    if sel.startswith("s:"):
+        try:
+            si = int(sel.split(":")[1])
+        except ValueError:
+            return sel
+        return f"s:{old_to_new.get(si, si)}"
+    if sel.startswith("sub:"):
+        parts = sel.split(":")
+        if len(parts) != 3:
+            return sel
+        try:
+            si, subi = int(parts[1]), int(parts[2])
+        except ValueError:
+            return sel
+        return f"sub:{old_to_new.get(si, si)}:{subi}"
+    return sel
+
+
+def _remap_sub_sel(sel: str, setor_index: int, old_to_new: dict[int, int]) -> str:
+    if not sel.startswith("sub:"):
+        return sel
+    parts = sel.split(":")
+    if len(parts) != 3:
+        return sel
+    try:
+        si, subi = int(parts[1]), int(parts[2])
+    except ValueError:
+        return sel
+    if si != setor_index:
+        return sel
+    return f"sub:{si}:{old_to_new.get(subi, subi)}"
 
 
 class SuiteApp:
@@ -255,6 +290,9 @@ class SuiteApp:
         # Processo devolvido pelo clique em Executar (ou pelo reabrir da atualizacao).
         self._launched_handles: dict[str, object] = {}
         self._launched_lock = threading.Lock()
+        self._force_stop_id: str | None = None
+        self._force_stop_error = ""
+        self._force_stop_error_app: str | None = None
         self.app_job_busy = False
         self.app_job_app_id: str | None = None
         self.app_job_progress: float | None = None
@@ -1050,6 +1088,86 @@ class SuiteApp:
             self._launched_lock = lock
         return handles, lock
 
+    def _suite_started(self, app_id: str):
+        """Processo que o Executar desta Suite ainda mantem vivo. Sem varredura."""
+        handles, lock = self._launched_state()
+        with lock:
+            running = handles.get(app_id)
+        if not _launched_alive(running):
+            return None
+        return running
+
+    def _force_stop_ready(self, app: AppInfo) -> bool:
+        if self.app_job_busy or self.update_busy or self.opening_app_id:
+            return False
+        if getattr(self, "_force_stop_id", None):
+            return False
+        if self._suite_started(app.id) is None:
+            return False
+        return True
+
+    def _request_force_stop(self, app: AppInfo) -> None:
+        """Acao explicita. Nao varre a cada segundo e nao entra no fluxo de atualizar.
+
+        Planilha nao oferece o botao: encerrar o Excel nao e confiavel aqui.
+        Atualizar planilha nao passa por este metodo.
+        """
+        if is_spreadsheet_target(app=app):
+            return
+        if not self._force_stop_ready(app):
+            return
+        self._begin_force_stop(app)
+
+    def _begin_force_stop(self, app: AppInfo) -> None:
+        if not self._force_stop_ready(app):
+            return
+        self._force_stop_id = app.id
+        self._clear_force_stop_error(app.id)
+        self.run_error = ""
+        if self.detail_notice_app_id == app.id:
+            self.detail_notice = ""
+            self.detail_notice_app_id = None
+        self._render()
+        self.page.run_thread(lambda: self._force_stop_worker(app))
+
+    def _note_force_stop_error(self, app: AppInfo, message: str) -> None:
+        self._force_stop_error = message
+        self._force_stop_error_app = app.id
+        self.run_error = message
+        self._set_detail_notice(app.id, message)
+
+    def _clear_force_stop_error(self, app_id: str | None = None) -> None:
+        if app_id is not None and getattr(self, "_force_stop_error_app", None) not in {None, app_id}:
+            return
+        self._force_stop_error = ""
+        self._force_stop_error_app = None
+
+    def _force_stop_worker(self, app: AppInfo) -> None:
+        try:
+            running = self._suite_started(app.id)
+            pid = _launched_pid(running)
+            if running is None or not pid:
+                self._note_force_stop_error(
+                    app, "Nao ha processo iniciado pela Suite para encerrar."
+                )
+                return
+            err = terminate_pids([pid])
+            if err:
+                self._note_force_stop_error(app, err)
+                return
+            self._clear_force_stop_error(app.id)
+            self.run_error = ""
+            try:
+                self._refresh_running(force=True)
+            except Exception:
+                pass
+        except Exception as exc:
+            self._note_force_stop_error(app, f"Nao foi possivel encerrar o processo: {exc}")
+        finally:
+            if getattr(self, "_force_stop_id", None) == app.id:
+                self._force_stop_id = None
+            self._render()
+
     def _forget_launched_if_current(self, app_id: str, running) -> bool:
         handles, lock = self._launched_state()
         with lock:
@@ -1085,6 +1203,7 @@ class SuiteApp:
         app_id = str(getattr(running, "app_id", "") or "")
         if not self._forget_launched_if_current(app_id, running):
             return
+        self._clear_force_stop_error(app_id)
         shown = self._running_app_ids()
         self._refresh_running(force=True)
         # Launcher curto pode morrer e deixar o app filho. Se a varredura
@@ -3066,6 +3185,69 @@ class SuiteApp:
             g.apps = [x for x in g.apps if x != app_id]
         self._render()
 
+    def _structure_move_app(self, scope: str, app_id: str, delta: int) -> None:
+        if not self.can_publish or self.structure.busy or self.publish_form.busy:
+            return
+        scope = scope or ""
+        if scope == "setor" or scope.startswith("sub:"):
+            self._structure_move_tree(scope, app_id, delta)
+            return
+        allowed = {app.id for app in self.catalog.apps}
+        if scope == "geral":
+            current = list(self.structure.app_order) or [app.id for app in self.catalog.apps]
+            updated = move_among(current, app_id, delta, allowed=allowed)
+            if updated is None:
+                return
+            self.structure.app_order = updated
+            self.structure.dirty = True
+            self._render()
+            return
+        if not scope.startswith("g:"):
+            return
+        try:
+            gerencia = self.structure.gerencias[int(scope.split(":")[1])]
+        except (IndexError, ValueError):
+            return
+        updated = move_among(list(gerencia.apps), app_id, delta, allowed=allowed)
+        if updated is None:
+            return
+        gerencia.apps = updated
+        self.structure.dirty = True
+        self._render()
+
+    def _structure_move_tree(self, scope: str, item_id: str, delta: int) -> None:
+        """Sobe ou desce um setor, ou um sub-setor dentro do setor."""
+        if scope == "setor":
+            try:
+                index = int(item_id)
+            except ValueError:
+                return
+            setores = list(self.structure.setores)
+            updated = move_among([str(i) for i in range(len(setores))], str(index), delta)
+            if updated is None:
+                return
+            self.structure.setores = [setores[int(old)] for old in updated]
+            old_to_new = {int(old): new for new, old in enumerate(updated)}
+            self.structure.sel = _remap_setor_sel(self.structure.sel or "", old_to_new)
+            self.structure.dirty = True
+            self._render()
+            return
+        try:
+            si = int(scope.split(":", 1)[1])
+            sub_index = int(item_id)
+            setor = self.structure.setores[si]
+        except (IndexError, ValueError):
+            return
+        subs = list(setor.sub_setores)
+        updated = move_among([str(i) for i in range(len(subs))], str(sub_index), delta)
+        if updated is None:
+            return
+        setor.sub_setores = [subs[int(old)] for old in updated]
+        old_to_new = {int(old): new for new, old in enumerate(updated)}
+        self.structure.sel = _remap_sub_sel(self.structure.sel or "", si, old_to_new)
+        self.structure.dirty = True
+        self._render()
+
     def _structure_new(self, kind: str) -> None:
         self._structure_new_at(kind, None)
 
@@ -3327,6 +3509,7 @@ class SuiteApp:
             except Exception:
                 pass
             self._remember_launched(launched_proc)
+            self._clear_force_stop_error(app.id)
             self._refresh_running(force=True)
         finally:
             if self.opening_app_id == app.id:
@@ -3341,7 +3524,7 @@ class SuiteApp:
                 self.page.run_thread(_nudge)
 
     def _request_app_update(self, app: AppInfo) -> None:
-        if self.app_job_busy or self.update_busy:
+        if self.app_job_busy or self.update_busy or getattr(self, "_force_stop_id", None):
             return
         if self.opening_app_id and self.opening_app_id != app.id:
             return
@@ -3356,7 +3539,13 @@ class SuiteApp:
         self.page.run_thread(lambda: self._update_catalog_app_worker(app))
 
     def _request_uninstall(self, app: AppInfo) -> None:
-        if self.opening_app_id or self.app_job_busy or self.update_busy or self._confirm_open:
+        if (
+            self.opening_app_id
+            or self.app_job_busy
+            or self.update_busy
+            or self._confirm_open
+            or getattr(self, "_force_stop_id", None)
+        ):
             return
         self._refresh_running(force=True)
         if self._this_app_running(app.id):
@@ -3466,6 +3655,7 @@ class SuiteApp:
                         versao=app.versao,
                     )
                     self._remember_launched(launched_proc)
+                    self._clear_force_stop_error(app.id)
                     time.sleep(0.4)
                 except RunError as exc:
                     self.run_error = str(exc)
@@ -3717,6 +3907,7 @@ class SuiteApp:
                 on_structure_select=self._structure_select,
                 on_structure_field=self._structure_field,
                 on_structure_toggle_app=self._structure_toggle_app,
+                on_structure_move_app=self._structure_move_app,
                 on_structure_new=self._structure_new,
                 on_structure_new_subsetor=self._structure_new_subsetor,
                 on_structure_delete=self._structure_delete,
@@ -3795,6 +3986,7 @@ class SuiteApp:
                     is_favorite=app.id in fav_ids,
                     on_toggle_favorite=self._toggle_favorite,
                     on_run=self._run_catalog_app,
+                    on_force_stop=self._request_force_stop,
                     on_update_app=self._request_app_update,
                     on_uninstall=self._request_uninstall,
                     on_tutorial=self._open_tutorial,
@@ -3802,6 +3994,16 @@ class SuiteApp:
                     feedback_enabled=self.catalog.feedback.configured,
                     on_status=self._set_detail_notice,
                     this_app_running=self._this_app_running(app.id),
+                    force_stop=(
+                        self._suite_started(app.id) is not None
+                        and not is_spreadsheet_target(app=app)
+                    ),
+                    force_stop_busy=getattr(self, "_force_stop_id", None) == app.id,
+                    force_stop_error=(
+                        getattr(self, "_force_stop_error", "")
+                        if getattr(self, "_force_stop_error_app", None) == app.id
+                        else ""
+                    ),
                     work_busy=self.app_job_busy and self.app_job_app_id == app.id,
                     work_progress=self.app_job_progress if self.app_job_app_id == app.id else None,
                     work_message=self._detail_work_message(app.id),
@@ -3942,6 +4144,36 @@ class SuiteApp:
 
 
 _ALREADY_RUNNING_ERROR = "Este aplicativo ja esta em execucao."
+
+
+def _launched_alive(running) -> bool:
+    if running is None:
+        return False
+    is_running = getattr(running, "is_running", None)
+    if callable(is_running):
+        try:
+            return bool(is_running())
+        except Exception:
+            return False
+    popen = getattr(running, "popen", None)
+    poll = getattr(popen, "poll", None)
+    if not callable(poll):
+        return False
+    try:
+        return poll() is None
+    except Exception:
+        return False
+
+
+def _launched_pid(running) -> int:
+    popen = getattr(running, "popen", None)
+    try:
+        pid = int(getattr(popen, "pid", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    if pid <= 0 or pid == os.getpid():
+        return 0
+    return pid
 
 
 def _launched_can_wait(running) -> bool:

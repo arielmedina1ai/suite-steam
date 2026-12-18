@@ -235,6 +235,9 @@ class StructureFormState:
     orig_gerencia_geral: str = "Geral"
     gerencias: list[DraftGerencia] = field(default_factory=list)
     setores: list[DraftSetor] = field(default_factory=list)
+    # Ordem de catalog.json > apps. Vazia: o save nao reordena o array.
+    app_order: list[str] = field(default_factory=list)
+    orig_app_order: list[str] = field(default_factory=list)
     sel: str = ""
     fingerprint: str = ""
     busy: bool = False
@@ -1486,11 +1489,72 @@ def delete_catalog_app(
             session.close()
 
 
+def move_among(
+    ids: list[str],
+    app_id: str,
+    delta: int,
+    *,
+    allowed: set[str] | None = None,
+) -> list[str] | None:
+    """Sobe (delta -1) ou desce (delta +1) um id entre os permitidos.
+
+    Ids de fora da lista permitida ficam nas mesmas vagas. Nas pontas,
+    ou se o id nao entra na troca, devolve None.
+    """
+    if delta not in (-1, 1):
+        return None
+    pool = set(allowed) if allowed is not None else None
+    positions = [
+        index
+        for index, aid in enumerate(ids)
+        if pool is None or aid in pool
+    ]
+    seq = [ids[index] for index in positions]
+    if app_id not in seq:
+        return None
+    index = seq.index(app_id)
+    target = index + delta
+    if target < 0 or target >= len(seq):
+        return None
+    seq[index], seq[target] = seq[target], seq[index]
+    updated = list(ids)
+    for pos, aid in zip(positions, seq):
+        updated[pos] = aid
+    return updated
+
+
+def order_catalog_apps(apps: list[Any], order: list[str]) -> list[Any]:
+    """Reordena os objetos de ``apps``. Ids fora da ordem ficam no fim.
+
+    A ordem vazia nao mexe. O conteudo de cada item permanece.
+    """
+    if not order or not isinstance(apps, list):
+        return apps
+    rank: dict[str, int] = {}
+    for index, aid in enumerate(order):
+        key = str(aid).strip()
+        if key and key not in rank:
+            rank[key] = index
+
+    def sort_key(pair: tuple[int, Any]) -> tuple[int, int, int]:
+        index, item = pair
+        if isinstance(item, dict):
+            aid = str(item.get("id") or "").strip()
+            if aid in rank:
+                return (0, rank[aid], index)
+        return (1, index, 0)
+
+    return [item for _index, item in sorted(enumerate(apps), key=sort_key)]
+
+
 def structure_from_catalog(catalog: CatalogData, fingerprint: str = "") -> StructureFormState:
     geral = (catalog.gerencia_geral or "").strip() or "Geral"
+    order = [app.id for app in catalog.apps]
     return StructureFormState(
         gerencia_geral=geral,
         orig_gerencia_geral=geral,
+        app_order=order,
+        orig_app_order=list(order),
         gerencias=[
             DraftGerencia(
                 orig_id=g.id,
@@ -1728,6 +1792,10 @@ def save_catalog_structure(
         data["gerencia_geral"] = geral
         data["gerencias"] = gerencias_out
         data["setores"] = setores_out
+        if form.app_order:
+            current_apps = data.get("apps")
+            if isinstance(current_apps, list):
+                data["apps"] = order_catalog_apps(current_apps, form.app_order)
 
         report(-1.0, "Enviando catalog.json...")
         return _upload_catalog_text(

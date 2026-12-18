@@ -426,7 +426,10 @@ class CatalogData:
         return None
 
     def filter_for_gerencia(self, gerencia_id: str) -> "CatalogData":
-        """Retorna catalogo com apenas os apps da gerencia; id vazio = sem filtro."""
+        """Apps da gerencia, na ordem de ``gerencias[].apps``.
+
+        Id vazio nao filtra: a lista fica a do catalogo (``apps``).
+        """
         if not (gerencia_id or "").strip():
             return CatalogData(
                 apps=list(self.apps),
@@ -469,8 +472,14 @@ class CatalogData:
                 telemetria=self.telemetria,
                 suite_sha256=self.suite_sha256,
             )
-        allowed = set(g.apps)
-        apps = [a for a in self.apps if a.id in allowed]
+        by_id = {a.id: a for a in self.apps}
+        apps: list[AppInfo] = []
+        seen: set[str] = set()
+        for aid in g.apps:
+            if aid in seen or aid not in by_id:
+                continue
+            seen.add(aid)
+            apps.append(by_id[aid])
         return CatalogData(
             apps=apps,
             suite=self.suite,

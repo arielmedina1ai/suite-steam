@@ -8,6 +8,7 @@ import flet as ft
 import config
 from models import AppInfo, InstallStatus, is_newer_version
 from services.download_manager import DownloadManager, DownloadOutcome
+from services.process_guard import is_spreadsheet_target
 from services.storage import Storage
 from ui.components import app_badge, app_icon, media_src
 from ui.progress_util import bar_value
@@ -23,6 +24,13 @@ _OPENING_TEXT = "#142018"
 _UPDATE_LABEL = "Atualizar versao"
 # Estado, nao verbo. Sem acento, como o resto da interface.
 _RUNNING_LABEL = "Em execucao"
+# Acao explicita. Sem acento, como o resto da interface.
+_FORCE_STOP_LABEL = "Forcar Encerramento"
+_STOP_ICON = (
+    getattr(ft.Icons, "STOP_CIRCLE_OUTLINED", None)
+    or getattr(ft.Icons, "HIGHLIGHT_OFF", None)
+    or ft.Icons.CLOSE
+)
 _RUNNING_STATES = (
     ft.ControlState.DEFAULT,
     ft.ControlState.HOVERED,
@@ -77,6 +85,7 @@ class AppDetailView:
         is_favorite: bool = False,
         on_toggle_favorite=None,
         on_run=None,
+        on_force_stop=None,
         on_update_app=None,
         on_uninstall=None,
         on_tutorial=None,
@@ -84,6 +93,9 @@ class AppDetailView:
         feedback_enabled: bool = False,
         on_status=None,
         this_app_running: bool = False,
+        force_stop: bool = False,
+        force_stop_busy: bool = False,
+        force_stop_error: str = "",
         work_busy: bool = False,
         work_progress: float | None = None,
         work_message: str = "",
@@ -97,6 +109,7 @@ class AppDetailView:
         self.is_favorite = is_favorite
         self.on_toggle_favorite = on_toggle_favorite
         self.on_run = on_run
+        self.on_force_stop = on_force_stop
         self.on_update_app = on_update_app
         self.on_uninstall = on_uninstall
         self.on_tutorial = on_tutorial
@@ -104,6 +117,9 @@ class AppDetailView:
         self.feedback_enabled = feedback_enabled
         self.on_status = on_status
         self.this_app_running = this_app_running
+        self.force_stop = force_stop
+        self.force_stop_busy = force_stop_busy
+        self.force_stop_error = force_stop_error or ""
         self.work_busy = work_busy
         self.work_progress = work_progress
         self.work_message = work_message
@@ -141,6 +157,12 @@ class AppDetailView:
         self.local_info = ft.Text("", size=12, color="#8AA797")
 
         self.action_button = ft.FilledButton(on_click=self._on_action)
+        self.force_stop_button = ft.OutlinedButton(
+            _FORCE_STOP_LABEL,
+            icon=_STOP_ICON,
+            visible=False,
+            on_click=self._on_force_stop,
+        )
         self.feedback_button = ft.OutlinedButton(
             "Feedback",
             icon=ft.Icons.CHAT_BUBBLE_OUTLINE,
@@ -229,6 +251,7 @@ class AppDetailView:
         action_controls: list[ft.Control] = [
             self.update_button,
             self.action_button,
+            self.force_stop_button,
             self.feedback_button,
             self.tutorial_button,
             self.uninstall_button,
@@ -353,6 +376,11 @@ class AppDetailView:
             self.update_button.disabled = self.work_busy
             self.uninstall_button.visible = True
             self.uninstall_button.disabled = True if opening else (self.work_busy or this)
+            offer_stop = self._offer_force_stop()
+            self.force_stop_button.visible = offer_stop and not opening
+            self.force_stop_button.disabled = (
+                self.work_busy or self.opening or self.force_stop_busy
+            )
             local_name = Path(state.local_path).name if state.local_path else "?"
             installed_ver = state.versao or "?"
             catalog_ver = self.app.versao
@@ -374,6 +402,8 @@ class AppDetailView:
             self.update_button.style = _primary_action_style()
             self.update_button.disabled = self.work_busy
             self.uninstall_button.visible = False
+            self.force_stop_button.visible = False
+            self.force_stop_button.disabled = True
             self.local_info.value = ""
         self.feedback_button.visible = self.feedback_enabled
         self.feedback_button.disabled = self.work_busy or self.opening
@@ -381,6 +411,10 @@ class AppDetailView:
         self.tutorial_button.disabled = self.work_busy or self.opening
         if self.work_busy or self.opening:
             self.status_text.value = ""
+        elif self.force_stop_busy and self._offer_force_stop():
+            self.status_text.value = "Encerrando o aplicativo..."
+        elif self._offer_force_stop() and (self.force_stop_error or "").strip():
+            self.status_text.value = self.force_stop_error
         elif this:
             if installed and self._has_version_update(state):
                 self.status_text.value = (
@@ -397,6 +431,25 @@ class AppDetailView:
             self.page.update()
         except Exception:
             pass
+
+    def _offer_force_stop(self) -> bool:
+        """Planilha nao mostra Forcar Encerramento. Os outros formatos mostram."""
+        if is_spreadsheet_target(app=self.app):
+            return False
+        return bool(self.force_stop)
+
+    def _on_force_stop(self, _e: ft.ControlEvent) -> None:
+        if (
+            not self._offer_force_stop()
+            or self.work_busy
+            or self.opening
+            or self.force_stop_busy
+            or not self.force_stop_button.visible
+            or self.force_stop_button.disabled
+        ):
+            return
+        if self.on_force_stop:
+            self.on_force_stop(self.app)
 
     def _on_action(self, e: ft.ControlEvent) -> None:
         if self.work_busy or self.opening:
@@ -473,6 +526,7 @@ class AppDetailView:
         self.tutorial_button.disabled = busy or self.opening
         self.update_button.disabled = busy
         self.uninstall_button.disabled = busy or self.opening or self.this_app_running
+        self.force_stop_button.disabled = busy or self.opening or self.force_stop_busy
         if busy:
             self.status_text.value = ""
         self._sync_progress_strip()

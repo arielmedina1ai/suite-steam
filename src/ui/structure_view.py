@@ -96,6 +96,7 @@ def _tree_row(
     *,
     indent: int = 0,
     actions: list[ft.Control] | None = None,
+    changed: bool = False,
 ) -> ft.Control:
     row_controls: list[ft.Control] = [
         ft.Container(width=240, content=node),
@@ -105,12 +106,42 @@ def _tree_row(
     row_controls.append(ft.Container(expand=True, content=_apps_side(catalog, app_ids)))
     return ft.Container(
         margin=ft.Margin.only(left=indent),
+        bgcolor="#2A3820" if changed else None,
+        border_radius=8,
+        padding=4 if changed else 0,
+        border=ft.Border(left=ft.BorderSide(3, config.COLOR_ACCENT)) if changed else None,
         content=ft.Row(
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=row_controls,
         ),
     )
+
+
+def _id_index(items, item_id: str) -> int | None:
+    key = (item_id or "").strip()
+    if not key:
+        return None
+    for index, item in enumerate(items):
+        if item.id == key:
+            return index
+    return None
+
+
+def _setor_order_changed(catalog: CatalogData, index: int, setor) -> bool:
+    key = (getattr(setor, "orig_id", "") or getattr(setor, "id", "") or "").strip()
+    orig = _id_index(catalog.setores, key)
+    return orig is not None and orig != index
+
+
+def _sub_order_changed(catalog: CatalogData, setor, index: int, sub) -> bool:
+    parent_key = (getattr(setor, "orig_id", "") or getattr(setor, "id", "") or "").strip()
+    key = (getattr(sub, "orig_id", "") or getattr(sub, "id", "") or "").strip()
+    parent = catalog.setor_by_id(parent_key) if parent_key else None
+    if parent is None:
+        return False
+    orig = _id_index(parent.sub_setores, key)
+    return orig is not None and orig != index
 
 
 def _setor_apps(catalog: CatalogData, setor_id: str, sub_id: str = "") -> list[str]:
@@ -126,8 +157,71 @@ def _setor_apps(catalog: CatalogData, setor_id: str, sub_id: str = "") -> list[s
     return out
 
 
-def _all_app_ids(catalog: CatalogData) -> list[str]:
-    return [a.id for a in catalog.apps]
+def _ordered_ids(catalog: CatalogData, order: list[str]) -> list[str]:
+    """Ids do catalogo na ordem editada. Ids novos, fora da ordem, ficam no fim."""
+    ids = [app.id for app in catalog.apps]
+    if not order:
+        return ids
+    known = set(ids)
+    ordered = [aid for aid in order if aid in known]
+    seen = set(ordered)
+    ordered.extend(aid for aid in ids if aid not in seen)
+    return ordered
+
+
+def _changed_box(changed: bool, controls: list[ft.Control]) -> ft.Control:
+    return ft.Container(
+        bgcolor="#2A3820" if changed else None,
+        border_radius=8,
+        padding=8 if changed else 0,
+        border=ft.Border(left=ft.BorderSide(3, config.COLOR_ACCENT)) if changed else None,
+        content=ft.Column(spacing=6, tight=True, controls=controls),
+    )
+
+
+def _move_buttons(
+    scope: str,
+    app_id: str,
+    *,
+    can_up: bool,
+    can_down: bool,
+    busy: bool,
+    on_move: Callable[[str, str, int], None] | None,
+) -> list[ft.Control]:
+    """Subir e Descer, o mesmo par de botoes da ordenacao no catalogo."""
+
+    def _click(delta: int, enabled: bool):
+        def _fire(_e: ft.ControlEvent) -> None:
+            if not enabled or on_move is None:
+                return
+            on_move(scope, app_id, delta)
+
+        return _fire
+
+    up = not busy and can_up
+    down = not busy and can_down
+    return [
+        ft.TextButton(
+            content="Subir",
+            data=f"subir:{scope}:{app_id}",
+            disabled=not up,
+            on_click=_click(-1, up),
+        ),
+        ft.TextButton(
+            content="Descer",
+            data=f"descer:{scope}:{app_id}",
+            disabled=not down,
+            on_click=_click(1, down),
+        ),
+    ]
+
+
+def _app_line(leading: ft.Control, buttons: list[ft.Control]) -> ft.Control:
+    return ft.Row(
+        spacing=8,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        controls=[ft.Container(expand=True, content=leading), *buttons],
+    )
 
 
 def bind_structure_form(
@@ -144,6 +238,7 @@ def bind_structure_form(
     on_reopen: Callable[[], None],
     select_holder: ft.Container,
     edit_holder: ft.Container,
+    on_move_app: Callable[[str, str, int], None] | None = None,
 ) -> None:
     tree: list[ft.Control] = [
         _section_divider(),
@@ -162,7 +257,7 @@ def bind_structure_form(
                 on_click=lambda: on_select("geral"),
             ),
             catalog,
-            _all_app_ids(catalog),
+            _ordered_ids(catalog, form.app_order),
         ),
     ]
     for i, g in enumerate(form.gerencias):
@@ -187,6 +282,12 @@ def bind_structure_form(
         [
             _section_divider(),
             ft.Text("Setores", size=14, weight=ft.FontWeight.BOLD, color=config.COLOR_TEXT),
+            ft.Text(
+                "Subir e Descer mudam a ordem dos setores e dos sub-setores. "
+                "Salvar estrutura grava e publica essa ordem.",
+                size=12,
+                color="#8AA797",
+            ),
             ft.Row(
                 spacing=8,
                 controls=[
@@ -195,6 +296,7 @@ def bind_structure_form(
             ),
         ]
     )
+    last_setor = len(form.setores) - 1
     for si, s in enumerate(form.setores):
         skey = f"s:{si}"
         tree.append(
@@ -207,12 +309,22 @@ def bind_structure_form(
                 ),
                 catalog,
                 _setor_apps(catalog, s.orig_id or s.id),
+                changed=_setor_order_changed(catalog, si, s),
                 actions=[
+                    *_move_buttons(
+                        "setor",
+                        str(si),
+                        can_up=si > 0,
+                        can_down=si < last_setor,
+                        busy=form.busy,
+                        on_move=on_move_app,
+                    ),
                     _icon_btn(ft.Icons.ADD, "Novo sub-setor", lambda i=si: on_new_subsetor(i)),
                     _icon_btn(_DEL_ICON, "Excluir setor", lambda k=skey: on_delete(k)),
                 ],
             )
         )
+        last_sub = len(s.sub_setores) - 1
         for subi, sub in enumerate(s.sub_setores):
             subkey = f"sub:{si}:{subi}"
             tree.append(
@@ -226,7 +338,16 @@ def bind_structure_form(
                     catalog,
                     _setor_apps(catalog, s.orig_id or s.id, sub.orig_id or sub.id),
                     indent=20,
+                    changed=_sub_order_changed(catalog, s, subi, sub),
                     actions=[
+                        *_move_buttons(
+                            f"sub:{si}",
+                            str(subi),
+                            can_up=subi > 0,
+                            can_down=subi < last_sub,
+                            busy=form.busy,
+                            on_move=on_move_app,
+                        ),
                         _icon_btn(_DEL_ICON, "Excluir sub-setor", lambda k=subkey: on_delete(k)),
                     ],
                 )
@@ -245,7 +366,13 @@ def bind_structure_form(
         ],
         on_scroll_offset=lambda v: _remember_scroll(form, "select_scroll", v),
     )
-    editor = _editor(catalog, form, on_field=on_field, on_toggle_app=on_toggle_app)
+    editor = _editor(
+        catalog,
+        form,
+        on_field=on_field,
+        on_toggle_app=on_toggle_app,
+        on_move_app=on_move_app,
+    )
     done_text = form.notice if form.notice else ("" if form.busy else form.message)
     bind_form_section(
         edit_holder,
@@ -292,12 +419,116 @@ def bind_structure_form(
     )
 
 
+def _geral_order(
+    catalog: CatalogData,
+    form: StructureFormState,
+    *,
+    on_move_app: Callable[[str, str, int], None] | None,
+) -> ft.Control:
+    ids = _ordered_ids(catalog, form.app_order)
+    by_id = {app.id: app for app in catalog.apps}
+    last = len(ids) - 1
+    rows: list[ft.Control] = []
+    for index, aid in enumerate(ids):
+        app = by_id.get(aid)
+        rows.append(
+            _app_line(
+                ft.Text(
+                    app.nome if app is not None else aid,
+                    size=14,
+                    color=config.COLOR_TEXT,
+                ),
+                _move_buttons(
+                    "geral",
+                    aid,
+                    can_up=index > 0,
+                    can_down=index < last,
+                    busy=form.busy,
+                    on_move=on_move_app,
+                ),
+            )
+        )
+    if not rows:
+        rows.append(ft.Text("Nenhum aplicativo no catalogo.", size=12, color="#8AA797"))
+    changed = list(form.app_order) != list(form.orig_app_order)
+    return _changed_box(
+        changed,
+        [
+            ft.Text(
+                "Ordem dos aplicativos",
+                size=13,
+                weight=ft.FontWeight.W_600,
+                color=config.COLOR_TEXT,
+            ),
+            ft.Text(
+                "Subir e Descer mudam a ordem nas listas da Suite. "
+                "Salvar estrutura grava e publica essa ordem.",
+                size=12,
+                color="#8AA797",
+            ),
+            *rows,
+        ],
+    )
+
+
+def _gerencia_app_rows(
+    catalog: CatalogData,
+    form: StructureFormState,
+    index: int,
+    gerencia,
+    *,
+    on_toggle_app: Callable[[str, bool], None],
+    on_move_app: Callable[[str, str, int], None] | None,
+) -> list[ft.Control]:
+    by_id = {app.id: app for app in catalog.apps}
+    catalog_ids = _ordered_ids(catalog, form.app_order)
+    known = set(catalog_ids)
+    members = [aid for aid in gerencia.apps if aid in known]
+    member_set = set(members)
+    others = [aid for aid in catalog_ids if aid not in member_set]
+    scope = f"g:{index}"
+    last = len(members) - 1
+    rows: list[ft.Control] = []
+    for pos, aid in enumerate(members):
+        app = by_id.get(aid)
+        rows.append(
+            _app_line(
+                ft.Checkbox(
+                    label=app.nome if app is not None else aid,
+                    value=True,
+                    on_change=lambda e, app_id=aid: on_toggle_app(app_id, bool(e.control.value)),
+                ),
+                _move_buttons(
+                    scope,
+                    aid,
+                    can_up=pos > 0,
+                    can_down=pos < last,
+                    busy=form.busy,
+                    on_move=on_move_app,
+                ),
+            )
+        )
+    for aid in others:
+        app = by_id.get(aid)
+        rows.append(
+            ft.Checkbox(
+                label=app.nome if app is not None else aid,
+                value=False,
+                on_change=lambda e, app_id=aid: on_toggle_app(app_id, bool(e.control.value)),
+            )
+        )
+    if not rows:
+        rows.append(ft.Text("Nenhum aplicativo no catalogo.", size=12, color="#8AA797"))
+    return rows
+
+
 def _editor(
     catalog: CatalogData,
     form: StructureFormState,
     *,
     on_field: Callable[[str, str], None],
     on_toggle_app: Callable[[str, bool], None],
+    on_move_app: Callable[[str, str, int], None] | None = None,
 ) -> ft.Control:
     def _draft_text(obj, label: str, key: str, *, multiline: bool = False) -> ft.Control:
         return option7_text(
@@ -332,6 +563,7 @@ def _editor(
                     size=12,
                     color="#8AA797",
                 ),
+                _geral_order(catalog, form, on_move_app=on_move_app),
             ],
         )
 
@@ -339,14 +571,6 @@ def _editor(
         idx = int(sel.split(":")[1])
         g = form.gerencias[idx]
         apps_changed = g.is_changed("apps")
-        checks = [
-            ft.Checkbox(
-                label=app.nome,
-                value=app.id in g.apps,
-                on_change=lambda e, aid=app.id: on_toggle_app(aid, bool(e.control.value)),
-            )
-            for app in catalog.apps
-        ]
         return ft.Column(
             spacing=10,
             tight=True,
@@ -355,19 +579,24 @@ def _editor(
                 _draft_text(g, "id", "id"),
                 _draft_text(g, "Nome", "nome"),
                 _draft_text(g, "Descricao", "descricao", multiline=True),
-                ft.Container(
-                    bgcolor="#2A3820" if apps_changed else None,
-                    border_radius=8,
-                    padding=8 if apps_changed else 0,
-                    border=ft.Border(left=ft.BorderSide(3, config.COLOR_ACCENT)) if apps_changed else None,
-                    content=ft.Column(
-                        spacing=6,
-                        tight=True,
-                        controls=[
-                            ft.Text("Apps nesta gerencia", size=13, weight=ft.FontWeight.W_600, color=config.COLOR_TEXT),
-                            *checks,
-                        ],
-                    ),
+                _changed_box(
+                    apps_changed,
+                    [
+                        ft.Text(
+                            "Apps nesta gerencia",
+                            size=13,
+                            weight=ft.FontWeight.W_600,
+                            color=config.COLOR_TEXT,
+                        ),
+                        *_gerencia_app_rows(
+                            catalog,
+                            form,
+                            idx,
+                            g,
+                            on_toggle_app=on_toggle_app,
+                            on_move_app=on_move_app,
+                        ),
+                    ],
                 ),
             ],
         )
