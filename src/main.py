@@ -158,17 +158,6 @@ from ui.links_view import build_links_view
 from ui.progress_util import bar_value, label as progress_label
 from ui.publish_view import GERAL_KEY, NEW_APP_KEY
 
-EXCEL_FORCE_STOP_TITLE = "Encerrar Excel?"
-
-
-def excel_force_stop_body() -> str:
-    """Aviso da planilha. O nome e settings.json > app.name; o resto nao leva acento."""
-    return (
-        "Encerrar o Excel fecha todas as janelas do Excel, "
-        f"inclusive planilhas que a {config.APP_NAME} nao abriu. Sim encerra. Nao cancela."
-    )
-
-
 def _remap_setor_sel(sel: str, old_to_new: dict[int, int]) -> str:
     """Acompanha o setor (e seus sub-setores) depois de uma troca de indice."""
     if sel.startswith("s:"):
@@ -1120,17 +1109,12 @@ class SuiteApp:
     def _request_force_stop(self, app: AppInfo) -> None:
         """Acao explicita. Nao varre a cada segundo e nao entra no fluxo de atualizar.
 
-        Planilha pede confirmacao: encerrar o Excel fecha todas as janelas.
-        Os outros apps seguem direto. Atualizar planilha nao passa por aqui.
+        Planilha nao oferece o botao: encerrar o Excel nao e confiavel aqui.
+        Atualizar planilha nao passa por este metodo.
         """
-        if not self._force_stop_ready(app):
-            return
         if is_spreadsheet_target(app=app):
-            self._confirm_dialog(
-                EXCEL_FORCE_STOP_TITLE,
-                excel_force_stop_body(),
-                lambda: self._begin_force_stop(app),
-            )
+            return
+        if not self._force_stop_ready(app):
             return
         self._begin_force_stop(app)
 
@@ -4010,7 +3994,10 @@ class SuiteApp:
                     feedback_enabled=self.catalog.feedback.configured,
                     on_status=self._set_detail_notice,
                     this_app_running=self._this_app_running(app.id),
-                    force_stop=self._suite_started(app.id) is not None,
+                    force_stop=(
+                        self._suite_started(app.id) is not None
+                        and not is_spreadsheet_target(app=app)
+                    ),
                     force_stop_busy=getattr(self, "_force_stop_id", None) == app.id,
                     force_stop_error=(
                         getattr(self, "_force_stop_error", "")

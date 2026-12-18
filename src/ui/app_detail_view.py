@@ -8,6 +8,7 @@ import flet as ft
 import config
 from models import AppInfo, InstallStatus, is_newer_version
 from services.download_manager import DownloadManager, DownloadOutcome
+from services.process_guard import is_spreadsheet_target
 from services.storage import Storage
 from ui.components import app_badge, app_icon, media_src
 from ui.progress_util import bar_value
@@ -375,7 +376,8 @@ class AppDetailView:
             self.update_button.disabled = self.work_busy
             self.uninstall_button.visible = True
             self.uninstall_button.disabled = True if opening else (self.work_busy or this)
-            self.force_stop_button.visible = bool(self.force_stop) and not opening
+            offer_stop = self._offer_force_stop()
+            self.force_stop_button.visible = offer_stop and not opening
             self.force_stop_button.disabled = (
                 self.work_busy or self.opening or self.force_stop_busy
             )
@@ -409,9 +411,9 @@ class AppDetailView:
         self.tutorial_button.disabled = self.work_busy or self.opening
         if self.work_busy or self.opening:
             self.status_text.value = ""
-        elif self.force_stop_busy:
+        elif self.force_stop_busy and self._offer_force_stop():
             self.status_text.value = "Encerrando o aplicativo..."
-        elif self.force_stop and (self.force_stop_error or "").strip():
+        elif self._offer_force_stop() and (self.force_stop_error or "").strip():
             self.status_text.value = self.force_stop_error
         elif this:
             if installed and self._has_version_update(state):
@@ -430,9 +432,15 @@ class AppDetailView:
         except Exception:
             pass
 
+    def _offer_force_stop(self) -> bool:
+        """Planilha nao mostra Forcar Encerramento. Os outros formatos mostram."""
+        if is_spreadsheet_target(app=self.app):
+            return False
+        return bool(self.force_stop)
+
     def _on_force_stop(self, _e: ft.ControlEvent) -> None:
         if (
-            not self.force_stop
+            not self._offer_force_stop()
             or self.work_busy
             or self.opening
             or self.force_stop_busy

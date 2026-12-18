@@ -1,6 +1,6 @@
 """Forcar Encerramento: so o processo que a Suite iniciou, sem varredura de 1 s.
 
-Atualizar planilha continua pedindo para fechar o Excel.
+Planilha nao mostra o botao. Atualizar planilha continua pedindo para fechar o Excel.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import flet as ft
 
-from main import EXCEL_FORCE_STOP_TITLE, SuiteApp, excel_force_stop_body
+from main import SuiteApp
 from models import AppInfo, AppType
 from services.download_manager import DownloadOutcome
 from services.process_guard import EXCEL_UPDATE_BLOCKED
@@ -163,12 +163,9 @@ class ForceStopWorkerTests(unittest.TestCase):
         self.assertEqual(page.threads, [])
         self.assertIsNone(app._force_stop_id)
 
-    def test_excel_asks_before_stopping_and_other_apps_do_not(self) -> None:
+    def test_spreadsheet_request_does_not_stop_and_other_apps_do(self) -> None:
         app, page = _suite()
         dialogs: list = []
-        app._confirm_open = False
-        app.structure = SimpleNamespace(busy=False)
-        app.publish_form = SimpleNamespace(busy=False)
         page.show_dialog = lambda dlg: dialogs.append(dlg)
         sheet = AppInfo(id="plan", nome="Planilha", tipo=AppType.XLSX)
         macro = AppInfo(id="macro", nome="Macro", tipo=AppType.XLSM)
@@ -177,61 +174,17 @@ class ForceStopWorkerTests(unittest.TestCase):
         app._launched_handles["macro"] = _running("macro", 12)
         app._launched_handles["tool"] = _running("tool", 13)
 
-        with (
-            patch("main.terminate_pids") as terminate,
-            patch("main.time.sleep") as slept,
-            patch("main.config.APP_NAME", "SuiteAPPs"),
-        ):
+        with patch("main.terminate_pids") as terminate, patch("main.time.sleep") as slept:
             SuiteApp._request_force_stop(app, sheet)
-            SuiteApp._request_force_stop(app, sheet)
-            self.assertEqual(len(dialogs), 1)
+            SuiteApp._request_force_stop(app, macro)
+            self.assertEqual(dialogs, [])
             self.assertEqual(page.threads, [])
             self.assertFalse(terminate.called)
             self.assertFalse(slept.called)
             self.assertIsNone(app._force_stop_id)
 
-            title = dialogs[0].title.value
-            body = dialogs[0].content.value
-            labels = [action.content for action in dialogs[0].actions]
-            expected = (
-                "Encerrar o Excel fecha todas as janelas do Excel, "
-                "inclusive planilhas que a SuiteAPPs nao abriu. Sim encerra. Nao cancela."
-            )
-            self.assertEqual(title, EXCEL_FORCE_STOP_TITLE)
-            self.assertEqual(body, expected)
-            self.assertEqual(body, excel_force_stop_body())
-            self.assertIn("todas as janelas do Excel", body)
-            self.assertIn("planilhas que a SuiteAPPs nao abriu", body)
-            self.assertNotIn("que a Suite nao abriu", body)
-            self.assertEqual(labels, ["Nao", "Sim"])
-            fixed = body.replace("SuiteAPPs", "")
-            joined = f"{title}\n{fixed}\n" + "\n".join(labels)
-            self.assertNotRegex(joined, r"[áàãâéêíóôõúçÁÀÃÂÉÊÍÓÔÕÚÇ]")
-
-            dialogs[0].actions[0].on_click(None)
-            self.assertEqual(page.threads, [])
-            self.assertFalse(terminate.called)
-            self.assertFalse(app._confirm_open)
-            self.assertIsNone(app._force_stop_id)
-
-            SuiteApp._request_force_stop(app, macro)
-            self.assertEqual(len(dialogs), 2)
-            self.assertEqual(page.threads, [])
-            dialogs[1].actions[1].on_click(None)
-            self.assertEqual(len(page.threads), 1)
-            self.assertEqual(app._force_stop_id, "macro")
-            self.assertFalse(terminate.called)
-            page.threads[0]()
-
-        self.assertEqual(terminate.call_args.args[0], [12])
-        self.assertNotIn(11, terminate.call_args.args[0])
-
-        shown_for_tool: list = []
-        page.show_dialog = lambda dlg: shown_for_tool.append(dlg)
-        page.threads.clear()
-        with patch("main.terminate_pids") as terminate, patch("main.time.sleep") as slept:
             SuiteApp._request_force_stop(app, tool)
-        self.assertEqual(shown_for_tool, [])
+        self.assertEqual(dialogs, [])
         self.assertFalse(terminate.called)
         self.assertFalse(slept.called)
         self.assertEqual(len(page.threads), 1)
@@ -388,3 +341,48 @@ class ForceStopButtonTests(unittest.TestCase):
             view.build()
         self.assertEqual(view.status_text.value, message)
         self.assertTrue(view.force_stop_button.visible)
+
+    def test_spreadsheet_screen_hides_the_button_and_other_formats_keep_it(self) -> None:
+        page = _Page()
+        stopped: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            views = []
+            for tipo in (AppType.XLSX, AppType.XLSM):
+                info = AppInfo(id=tipo.value, nome="Planilha", versao="1.0.0", tipo=tipo)
+                storage = _installed(root, info.id)
+                view = AppDetailView(
+                    page,
+                    info,
+                    storage,
+                    object(),
+                    this_app_running=True,
+                    force_stop=True,
+                    force_stop_busy=True,
+                    force_stop_error="Nao foi possivel encerrar.",
+                    on_force_stop=lambda item: stopped.append(item.id),
+                )
+                view.build()
+                views.append(view)
+            exe = AppInfo(id="tool", nome="Ferramenta", versao="1.0.0", tipo=AppType.EXE)
+            shown = AppDetailView(
+                page,
+                exe,
+                _installed(root, "tool"),
+                object(),
+                this_app_running=True,
+                force_stop=True,
+                on_force_stop=lambda item: stopped.append(item.id),
+            )
+            shown.build()
+
+        for view in views:
+            self.assertFalse(view.force_stop_button.visible)
+            self.assertNotIn("Forcar Encerramento", _visible_labels(view))
+            self.assertEqual(view.status_text.value, "Planilha ja esta em execucao.")
+            view.force_stop_button.on_click(None)
+        self.assertEqual(stopped, [])
+        self.assertTrue(shown.force_stop_button.visible)
+        self.assertEqual(shown.force_stop_button.content, "Forcar Encerramento")
+        shown.force_stop_button.on_click(None)
+        self.assertEqual(stopped, ["tool"])
